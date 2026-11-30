@@ -10,10 +10,8 @@ import 'widgets/widget.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Khởi tạo Firebase Cloud Messaging (FCM) để nhận thông báo khi app đã tắt
   await PushNotificationService.instance.initialize();
 
-  // Khởi tạo Service Locator (Mock/API Repository)
   setupServiceLocator();
   await sl<SessionStorageService>().preload();
 
@@ -44,7 +42,6 @@ class FinCreditApp extends StatelessWidget {
           centerTitle: true,
         ),
       ),
-      // M01: Bắt đầu từ SplashScreen
       initialRoute: AppRouter.splash,
       routes: AppRouter.routes,
       builder: (context, child) {
