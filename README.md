@@ -418,3 +418,5 @@ Documented in [`docs/CI_CD.md`](docs/CI_CD.md) and automated via GitHub Actions:
    - Triggers on version tags `v*.*.*` or manual `workflow_dispatch`.
    - Re-runs `flutter analyze --fatal-infos` and `flutter test`, builds `FinCredit.apk` (`--release`), uploads the artifact, and publishes a GitHub Release with auto-generated release notes.
 3. **Production Roadmap:** Before Google Play submission, replace debug signing with a production release keystore stored in GitHub Actions Secrets, build `.aab` bundles, and add a Google Play Internal Testing deployment step.
+
+Nguyen Thi Thuy
