@@ -8,7 +8,7 @@ class AppEnv {
   );
 
   // Môi trường chạy (dev / prod)
-  static const String _env = String.fromEnvironment('ENV', defaultValue: 'dev');
+  static const String _env = String.fromEnvironment('ENV', defaultValue: 'prod');
 
   static const String _customBase = String.fromEnvironment('BASE_URL');
 
