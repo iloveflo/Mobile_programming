@@ -564,6 +564,77 @@ class MockAuthRepository implements AuthRepository {
     return updated;
   }
 
+  String? _mockBiometricPublicKey;
+  UserModel? _mockBiometricUser;
+  String? _mockBiometricChallenge;
+
+  @override
+  Future<void> registerBiometric({
+    required String deviceId,
+    required String publicKey,
+  }) async {
+    await _simulateDelay(100, 200);
+    _mockBiometricPublicKey = publicKey;
+    _mockBiometricUser = _currentUser ?? UserMockData.usersDatabase.first;
+  }
+
+  @override
+  Future<String> requestBiometricChallenge({required String deviceId}) async {
+    await _simulateDelay(100, 200);
+    if (_mockBiometricPublicKey == null || _mockBiometricUser == null) {
+      throw const InvalidCredentialsException(
+        'Thiết bị chưa liên kết sinh trắc học.',
+      );
+    }
+    _mockBiometricChallenge =
+        'mock_challenge_${DateTime.now().millisecondsSinceEpoch}';
+    return _mockBiometricChallenge!;
+  }
+
+  @override
+  Future<UserModel> verifyBiometricLogin({
+    required String deviceId,
+    required String challenge,
+    required String signature,
+    bool rememberMe = true,
+  }) async {
+    await _simulateDelay(150, 300);
+    if (_mockBiometricChallenge == null ||
+        challenge != _mockBiometricChallenge ||
+        signature.isEmpty ||
+        _mockBiometricUser == null) {
+      throw const InvalidCredentialsException(
+        'Xác thực sinh trắc học thất bại.',
+      );
+    }
+    _mockBiometricChallenge = null;
+    _currentUser = _mockBiometricUser;
+    _currentToken = AuthTokenModel(
+      accessToken: 'mock_bio_token_${_mockBiometricUser!.userId}',
+      refreshToken: 'mock_bio_refresh_${_mockBiometricUser!.userId}',
+      expiresAt: DateTime.now().add(Duration(days: rememberMe ? 30 : 1)),
+      userId: _mockBiometricUser!.userId,
+    );
+    if (rememberMe) {
+      await sessionStorage.saveSession(
+        token: _currentToken!,
+        user: _mockBiometricUser!,
+        identifier: _mockBiometricUser!.email,
+      );
+    } else {
+      await sessionStorage.clearSession(keepMemoryCache: true);
+    }
+    return _mockBiometricUser!;
+  }
+
+  @override
+  Future<void> revokeBiometric({String? deviceId}) async {
+    await _simulateDelay(100, 200);
+    _mockBiometricPublicKey = null;
+    _mockBiometricUser = null;
+    _mockBiometricChallenge = null;
+  }
+
   @override
   Future<void> logout() async {
     await _simulateDelay(200, 400);

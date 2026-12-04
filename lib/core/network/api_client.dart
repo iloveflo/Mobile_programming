@@ -459,18 +459,20 @@ class ApiClient {
     String endpoint, {
     dynamic body,
     Map<String, String>? headers,
+    Duration? timeout,
   }) {
     final effectiveHeaders = _withIdempotencyKey(headers);
+    final effectiveTimeout = timeout ?? this.timeout;
     return _executeWithRetry(endpoint, () async {
       final uri = _buildUri(endpoint);
-      final request = await _httpClient.postUrl(uri).timeout(timeout);
+      final request = await _httpClient.postUrl(uri).timeout(effectiveTimeout);
       _applyHeaders(request, effectiveHeaders);
 
       if (body != null) {
         request.write(body is String ? body : jsonEncode(body));
       }
 
-      final response = await request.close().timeout(timeout);
+      final response = await request.close().timeout(effectiveTimeout);
       return _processResponse(response);
     });
   }

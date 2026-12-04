@@ -371,6 +371,78 @@ class MockLoanRepository implements LoanRepository {
     return getCollaterals(loanId: loanId);
   }
 
+  final Map<String, CollateralAppraisalResult> _mockAppraisals = {};
+
+  @override
+  Future<CollateralAppraisalResult> appraiseCollateral({
+    required String assetType,
+    required String legalDocumentUrl,
+  }) async {
+    await _simulateDelay(400, 700);
+    if (_assets.any((a) => a.legalDocumentUrl == legalDocumentUrl)) {
+      throw Exception(
+        'Ảnh chứng từ này đã được sử dụng cho tài sản bảo đảm khác. Không thể thế chấp trùng lặp.',
+      );
+    }
+
+    final upperType = assetType.toUpperCase();
+    final appraisalId = 'APR-MOCK-${DateTime.now().millisecondsSinceEpoch}';
+    late final String assetName;
+    late final double appraisedValue;
+    late final String certNo;
+    switch (upperType) {
+      case 'VEHICLE':
+        assetName = 'Ô tô VinFast VF8 Plus 2024 – BKS 17A-388.99';
+        appraisedValue = 750000000.0;
+        certNo = 'CT-2026/8899-FINVALUE';
+        break;
+      case 'SAVINGS':
+        assetName = 'Sổ tiết kiệm FINBANK TK-8899001122';
+        appraisedValue = 250000000.0;
+        certNo = 'TK-8899001122';
+        break;
+      case 'REAL_ESTATE':
+        assetName = 'Bất động sản Thửa 142 Tờ 18 - Khu đô thị Sunrise Q7';
+        appraisedValue = 5500000000.0;
+        certNo = 'THUA-142-TO-18';
+        break;
+      default:
+        assetName = 'Tài sản bảo đảm đã thẩm định';
+        appraisedValue = 120000000.0;
+        certNo = 'DOC-${DateTime.now().millisecondsSinceEpoch}';
+    }
+
+    if (_assets.any(
+      (a) =>
+          (a.certificateNumber ?? '').trim().toUpperCase() ==
+          certNo.trim().toUpperCase(),
+    )) {
+      throw Exception(
+        'Tài sản với mã chứng từ "$certNo" đã tồn tại trên hệ thống.',
+      );
+    }
+
+    final result = CollateralAppraisalResult(
+      appraisalId: appraisalId,
+      appraisalProvider: 'GEMINI_3_5_FLASH_LITE',
+      appraisalStatus: 'APPROVED',
+      assetType: upperType,
+      assetName: assetName,
+      appraisedValue: appraisedValue,
+      maxLtvRatio: CollateralModel.maxLtvForType(upperType),
+      certificateNumber: certNo,
+      ownerName: 'NGUYỄN VĂN BÌNH',
+      ownerIdCard: '034205014023',
+      issuerName: 'Đối tác thẩm định Gemini Vision (Mock)',
+      valuationDate: DateTime.now().toIso8601String().split('T').first,
+      confidenceScore: 0.96,
+      appraisalSummary: 'Chứng từ hợp lệ, khớp chính chủ eKYC và còn hiệu lực.',
+      legalDocumentUrl: legalDocumentUrl,
+    );
+    _mockAppraisals[appraisalId] = result;
+    return result;
+  }
+
   @override
   Future<CollateralModel> addCollateral(
     Map<String, dynamic> collateralData,
@@ -383,23 +455,61 @@ class MockLoanRepository implements LoanRepository {
         ? (collateralData['loan_id'] as num).toInt()
         : (int.tryParse(collateralData['loanId']?.toString() ?? ''));
 
+    final appraisalId = collateralData['appraisal_id']?.toString();
+    final appraisal = appraisalId != null
+        ? _mockAppraisals.remove(appraisalId)
+        : null;
+
+    final name =
+        appraisal?.assetName ??
+        (collateralData['name'] ??
+                collateralData['asset_name'] ??
+                'Tài sản mới')
+            .toString();
+    final type =
+        appraisal?.assetType ??
+        (collateralData['type'] ??
+                collateralData['asset_type'] ??
+                'REAL_ESTATE')
+            .toString();
+    final value =
+        appraisal?.appraisedValue ??
+        (collateralData['value'] as num?)?.toDouble() ??
+        0.0;
+    final certNo =
+        appraisal?.certificateNumber ??
+        collateralData['certificate_number']?.toString();
+
+    if (_assets.any(
+      (a) =>
+          a.userId == currentUserId &&
+          a.type.toUpperCase() == type.toUpperCase() &&
+          a.name.trim().toLowerCase() == name.trim().toLowerCase(),
+    )) {
+      throw Exception(
+        'Tài sản "$name" đã tồn tại trong danh mục tài sản bảo đảm của bạn.',
+      );
+    }
+
     final newCollateral = CollateralModel(
       id: newId,
       userId: currentUserId,
       loanId: loanId,
-      name:
-          (collateralData['name'] ??
-                  collateralData['asset_name'] ??
-                  'Tài sản mới')
-              .toString(),
-      type:
-          (collateralData['type'] ??
-                  collateralData['asset_type'] ??
-                  'REAL_ESTATE')
-              .toString(),
-      value: (collateralData['value'] as num?)?.toDouble() ?? 0.0,
+      name: name,
+      type: type,
+      value: value,
       valuationDate: DateTime.now(),
-      description: collateralData['description']?.toString(),
+      legalDocumentUrl:
+          appraisal?.legalDocumentUrl ??
+          collateralData['legal_document_url']?.toString(),
+      certificateNumber: certNo,
+      appraisalProvider: appraisal?.appraisalProvider,
+      appraisalReferenceId: appraisal?.appraisalId,
+      appraisalStatus: appraisal?.appraisalStatus,
+      appraisalSummary: appraisal?.appraisalSummary,
+      description:
+          collateralData['description']?.toString() ??
+          appraisal?.appraisalSummary,
       createdAt: DateTime.now(),
     );
 
@@ -411,6 +521,37 @@ class MockLoanRepository implements LoanRepository {
   Future<void> deleteCollateral(int assetId) async {
     await _simulateDelay(200, 400);
     _assets.removeWhere((a) => a.id == assetId);
+  }
+
+  @override
+  Future<Map<String, dynamic>> scanContractWithAi({
+    required String contractFileKey,
+    String documentCategory = 'LOAN_CONTRACT',
+  }) async {
+    await _simulateDelay(600, 1000);
+    if (_loans.any((l) => l.name.contains(contractFileKey))) {
+      throw Exception('Ảnh hợp đồng này đã được sử dụng.');
+    }
+    return {
+      'document_category': documentCategory,
+      'contract_number': 'HD-VCB/2026-1122',
+      'borrower_name': 'NGUYỄN VĂN BÌNH',
+      'borrower_id_card': '034205014023',
+      'lender_name': 'Vietcombank',
+      'loan_type': documentCategory == 'CREDIT_CARD_STATEMENT'
+          ? 'CREDIT_CARD'
+          : 'MORTGAGE',
+      'loan_name': 'Vay tiêu dùng cầm cố sổ tiết kiệm',
+      'principal_amount': 200000000,
+      'interest_rate': 7.5,
+      'tenor_months': 12,
+      'start_date': '01/11/2026',
+      'collateral_hint': 'Sổ tiết kiệm FinBank TK-8899001122',
+      'contract_file_key': contractFileKey,
+      'file_hash': 'mock-hash-${contractFileKey.hashCode}',
+      'confidence_score': 0.96,
+      'ocr_provider': 'GEMINI_3_5_FLASH_LITE',
+    };
   }
 
   @override
@@ -445,4 +586,7 @@ class MockLoanRepository implements LoanRepository {
         .where((doc) => doc.loanId == parsedId)
         .toList();
   }
+
+  @override
+  Future<Map<String, dynamic>?> getPortfolioLtvSummary() async => null;
 }

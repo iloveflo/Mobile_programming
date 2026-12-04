@@ -56,6 +56,7 @@ class _ErrorFakeApiClient extends ApiClient {
     String endpoint, {
     dynamic body,
     Map<String, String>? headers,
+    Duration? timeout,
   }) async {
     if (err != null) throw err!;
     return postRes;

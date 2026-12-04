@@ -24,6 +24,9 @@ class LoanController extends ChangeNotifier {
   List<CollateralModel> _collaterals = [];
   List<CollateralModel> _portfolioCollaterals = [];
   List<LoanDocumentModel> _loanDocuments = [];
+  double? _backendSecuredDebt;
+  double? _backendPledgedCollateralValue;
+  double? _backendPortfolioLtv;
 
   LoanStatus _currentFilterStatus = LoanStatus.all;
   String _searchKeyword = '';
@@ -87,8 +90,9 @@ class LoanController extends ChangeNotifier {
   double get portfolioCollateralValue =>
       portfolioCollaterals.fold(0.0, (sum, c) => sum + c.value);
 
-  /// Tổng dư nợ của các khoản vay có tài sản bảo đảm (không gộp nợ tín chấp)
+  /// Tổng dư nợ của các khoản vay có tài sản bảo đảm (ưu tiên từ Backend)
   double get portfolioSecuredDebt {
+    if (_backendSecuredDebt != null) return _backendSecuredDebt!;
     if (_collaterals.isEmpty) return 0.0;
     final linkedIds = <String>{};
     for (final c in _collaterals) {
@@ -110,10 +114,34 @@ class LoanController extends ChangeNotifier {
         .fold(0.0, (sum, l) => sum + l.outstandingAmount);
   }
 
-  /// Tỷ lệ LTV (Loan-to-Value) tổng thể trên các khoản vay có TSBĐ: Dư nợ có TSBĐ / Giá trị tài sản
+  /// Tổng giá trị các TSBĐ đang thực sự bảo đảm cho khoản vay ACTIVE/OVERDUE (ưu tiên từ Backend)
+  double get portfolioPledgedCollateralValue {
+    if (_backendPledgedCollateralValue != null) {
+      return _backendPledgedCollateralValue!;
+    }
+    final activeLoanIds = _allLoans
+        .where((l) => l.isActive || l.isOverdue)
+        .map((l) => l.id.toString())
+        .toSet();
+    if (activeLoanIds.isEmpty) return 0.0;
+    return portfolioCollaterals
+        .where((c) {
+          final hasLinked = c.linkedLoanIds.any(activeLoanIds.contains);
+          final hasDirect =
+              c.loanId != null && activeLoanIds.contains(c.loanId.toString());
+          return hasLinked || hasDirect;
+        })
+        .fold(0.0, (sum, c) => sum + c.value);
+  }
+
+  /// Tỷ lệ LTV (Loan-to-Value) tổng thể trên các khoản vay có TSBĐ (ưu tiên từ Backend)
   double get portfolioLtvRatio {
-    if (totalCollateralValue <= 0) return 0.0;
-    return (portfolioSecuredDebt / totalCollateralValue).clamp(0.0, 2.0);
+    if (_backendPortfolioLtv != null) {
+      return _backendPortfolioLtv!.clamp(0.0, 2.0);
+    }
+    final pledgedVal = portfolioPledgedCollateralValue;
+    if (pledgedVal <= 0) return 0.0;
+    return (portfolioSecuredDebt / pledgedVal).clamp(0.0, 2.0);
   }
 
   // ================= Bộ lọc & Tìm kiếm =================
@@ -194,6 +222,9 @@ class LoanController extends ChangeNotifier {
     if (keyword != null) _searchKeyword = keyword;
     if (status != null) _currentFilterStatus = status;
     if (lender != null) _selectedLender = lender;
+    if (_isLoading && keyword == null && status == null && lender == null) {
+      return;
+    }
 
     _isLoading = true;
     _errorMessage = null;
@@ -203,6 +234,7 @@ class LoanController extends ChangeNotifier {
       final results = await _loanRepository.getLoans();
       _allLoans = results;
       _applyFilters();
+      await _refreshPortfolioLtvSummary();
       _isLoading = false;
       notifyListeners();
     } catch (e) {
@@ -413,7 +445,8 @@ class LoanController extends ChangeNotifier {
   }
 
   /// Lấy danh sách tài sản bảo đảm (theo khoản vay hoặc tất cả của người dùng)
-  Future<void> fetchCollaterals([String? loanId]) async {
+  Future<void> fetchCollaterals([String? loanId, bool force = false]) async {
+    if (_isLoading && loanId == null && !force) return;
     _isLoading = true;
     _errorMessage = null;
     notifyListeners();
@@ -423,6 +456,7 @@ class LoanController extends ChangeNotifier {
       _collaterals = fetched;
       if (loanId == null) {
         _portfolioCollaterals = fetched;
+        await _refreshPortfolioLtvSummary();
       }
     } catch (e) {
       if (loanId != null) {
@@ -443,6 +477,20 @@ class LoanController extends ChangeNotifier {
     }
   }
 
+  Future<void> _refreshPortfolioLtvSummary() async {
+    try {
+      final summary = await _loanRepository.getPortfolioLtvSummary();
+      if (summary != null) {
+        _backendSecuredDebt = (summary['secured_debt'] as num?)?.toDouble();
+        _backendPledgedCollateralValue = (summary['collateral_value'] as num?)
+            ?.toDouble();
+        _backendPortfolioLtv = (summary['ltv_ratio'] as num?)?.toDouble();
+      }
+    } catch (_) {
+      // Giữ fallback nội bộ nếu stub/mock chưa hỗ trợ endpoint ltv-summary
+    }
+  }
+
   /// Lấy danh sách hồ sơ tài liệu lưu trữ của hợp đồng vay trên Cloudflare R2
   Future<void> fetchLoanDocuments(String loanId) async {
     try {
@@ -453,11 +501,37 @@ class LoanController extends ChangeNotifier {
     }
   }
 
-  /// Thêm mới tài sản bảo đảm bằng tay hoặc từ hồ sơ
+  /// Gửi ảnh chứng từ tài sản lên Backend để bên thứ 3 (Gemini) thẩm định
+  Future<CollateralAppraisalResult?> appraiseCollateral({
+    required String assetType,
+    required String legalDocumentUrl,
+  }) async {
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    try {
+      final result = await _loanRepository.appraiseCollateral(
+        assetType: assetType,
+        legalDocumentUrl: legalDocumentUrl,
+      );
+      _isLoading = false;
+      notifyListeners();
+      return result;
+    } catch (e) {
+      _isLoading = false;
+      _errorMessage = e.toString().replaceAll('Exception: ', '');
+      notifyListeners();
+      return null;
+    }
+  }
+
+  /// Thêm mới tài sản bảo đảm đã qua thẩm định bên thứ 3
   Future<bool> addCollateral({
     required String name,
     required String type,
     required double value,
+    String? appraisalId,
     String? loanId,
     String? description,
     String? legalDocumentUrl,
@@ -486,6 +560,9 @@ class LoanController extends ChangeNotifier {
         'type': type,
         'value': value,
       };
+      if (appraisalId != null && appraisalId.isNotEmpty) {
+        payload['appraisal_id'] = appraisalId;
+      }
       if (loanId != null) payload['loan_id'] = loanId;
       if (description != null) payload['description'] = description;
       if (legalDocumentUrl != null && legalDocumentUrl.isNotEmpty) {
@@ -515,6 +592,31 @@ class LoanController extends ChangeNotifier {
       _errorMessage = e.toString().replaceAll('Exception: ', '');
       notifyListeners();
       return false;
+    }
+  }
+
+  /// Gửi ảnh hợp đồng đã upload lên R2 sang Backend (Gemini) để bóc tách & kiểm tra trùng lặp
+  Future<Map<String, dynamic>?> scanContractWithAi({
+    required String contractFileKey,
+    String documentCategory = 'LOAN_CONTRACT',
+  }) async {
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    try {
+      final result = await _loanRepository.scanContractWithAi(
+        contractFileKey: contractFileKey,
+        documentCategory: documentCategory,
+      );
+      _isLoading = false;
+      notifyListeners();
+      return result;
+    } catch (e) {
+      _isLoading = false;
+      _errorMessage = e.toString().replaceAll('Exception: ', '');
+      notifyListeners();
+      return null;
     }
   }
 
@@ -553,11 +655,18 @@ class LoanController extends ChangeNotifier {
 
   /// Đặt lại toàn bộ dữ liệu trạng thái (dùng khi đăng xuất hoặc chuyển đổi tài khoản)
   void clear() {
+    _allLoans = [];
     _loans = [];
     _selectedLoan = null;
     _collaterals = [];
     _portfolioCollaterals = [];
     _loanDocuments = [];
+    _backendSecuredDebt = null;
+    _backendPledgedCollateralValue = null;
+    _backendPortfolioLtv = null;
+    _currentFilterStatus = LoanStatus.all;
+    _searchKeyword = '';
+    _selectedLender = null;
     _isLoading = false;
     _errorMessage = null;
     notifyListeners();

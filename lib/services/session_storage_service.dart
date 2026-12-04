@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 import '../models/auth_token_model.dart';
 import '../models/user_model.dart';
 
+typedef BiometricBinding = ({String identifier, String? fullName, int? userId});
+
 /// Dịch vụ lưu trữ phiên làm việc và mã xác thực cục bộ (Session & Token Storage)
 /// Tích hợp bộ nhớ đệm (In-Memory Cache) và mã hóa Android Keystore AES-GCM khi chạy trên Android APK
 class SessionStorageService {
@@ -20,7 +22,7 @@ class SessionStorageService {
   AuthTokenModel? _cachedToken;
   UserModel? _cachedUser;
   String? _cachedIdentifier;
-  ({String identifier, String password})? _cachedBiometric;
+  BiometricBinding? _cachedBiometric;
   bool _isInitialized = false;
 
   SessionStorageService({this.customDirectory, this.useKeystoreOverride});
@@ -195,7 +197,7 @@ class SessionStorageService {
         }
       }
     } catch (_) {}
-    await getBiometricCredentials();
+    await getBiometricBinding();
   }
 
   /// Lưu trữ toàn bộ thông tin phiên làm việc sau khi đăng nhập thành công
@@ -281,36 +283,57 @@ class SessionStorageService {
     } catch (_) {}
   }
 
-  /// Lưu thông tin liên kết đăng nhập sinh trắc học trên thiết bị (không bị xóa khi đăng xuất)
-  Future<void> saveBiometricCredentials({
+  /// Lưu thông tin liên kết hiển thị cho đăng nhập sinh trắc học (KHÔNG lưu mật khẩu)
+  Future<void> saveBiometricBinding({
     required String identifier,
-    required String password,
+    String? fullName,
+    int? userId,
   }) async {
-    if (identifier.trim().isEmpty || password.isEmpty) return;
+    if (identifier.trim().isEmpty) return;
     final cleanId = identifier.trim();
-    _cachedBiometric = (identifier: cleanId, password: password);
+    final cleanName = fullName?.trim().isNotEmpty == true
+        ? fullName!.trim()
+        : null;
+    _cachedBiometric = (
+      identifier: cleanId,
+      fullName: cleanName,
+      userId: userId,
+    );
     try {
-      final payload = jsonEncode({'identifier': cleanId, 'password': password});
+      final payload = jsonEncode({
+        'identifier': cleanId,
+        'full_name': ?cleanName,
+        'user_id': ?userId,
+      });
       final sealed = await _sealAsync(payload);
       _biometricFile.writeAsStringSync(sealed, flush: true);
     } catch (_) {}
   }
 
-  ({String identifier, String password})? _parseBiometricJson(String jsonStr) {
+  BiometricBinding? _parseBiometricJson(String jsonStr) {
     final decoded = jsonDecode(jsonStr);
     if (decoded is Map<String, dynamic>) {
       final identifier = (decoded['identifier'] ?? '').toString().trim();
-      final password = (decoded['password'] ?? '').toString();
-      if (identifier.isNotEmpty && password.isNotEmpty) {
-        return (identifier: identifier, password: password);
+      final fullNameRaw = decoded['full_name']?.toString().trim();
+      final userIdRaw = decoded['user_id'];
+      final userId = userIdRaw is int
+          ? userIdRaw
+          : int.tryParse(userIdRaw?.toString() ?? '');
+      if (identifier.isNotEmpty) {
+        return (
+          identifier: identifier,
+          fullName: (fullNameRaw != null && fullNameRaw.isNotEmpty)
+              ? fullNameRaw
+              : null,
+          userId: userId,
+        );
       }
     }
     return null;
   }
 
   /// Lấy thông tin liên kết sinh trắc học đã lưu trên thiết bị (nếu có)
-  Future<({String identifier, String password})?>
-  getBiometricCredentials() async {
+  Future<BiometricBinding?> getBiometricBinding() async {
     if (_cachedBiometric != null) return _cachedBiometric;
     try {
       final file = _biometricFile;
@@ -326,7 +349,7 @@ class SessionStorageService {
     return null;
   }
 
-  ({String identifier, String password})? getBiometricCredentialsSync() {
+  BiometricBinding? getBiometricBindingSync() {
     if (_cachedBiometric != null) return _cachedBiometric;
     try {
       final file = _biometricFile;
@@ -342,8 +365,8 @@ class SessionStorageService {
     return null;
   }
 
-  /// Xóa thông tin liên kết sinh trắc học khi người dùng tắt tính năng hoặc đổi mật khẩu
-  Future<void> clearBiometricCredentials() async {
+  /// Xóa thông tin liên kết sinh trắc học khi người dùng tắt tính năng hoặc thu hồi
+  Future<void> clearBiometricBinding() async {
     _cachedBiometric = null;
     try {
       final file = _biometricFile;

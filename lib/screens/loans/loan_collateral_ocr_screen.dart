@@ -32,6 +32,7 @@ class _LoanCollateralOcrScreenState extends State<LoanCollateralOcrScreen>
   Map<String, dynamic>? _ocrResult;
   String? _localImagePath;
   bool _isScanning = false;
+  final Set<int> _uploadingAssetIds = {};
   bool _hasConnectionError = false;
   String? _connectionErrorMessage;
   String _selectedDocumentCategory =
@@ -95,49 +96,88 @@ class _LoanCollateralOcrScreenState extends State<LoanCollateralOcrScreen>
   }
 
   Future<void> _handleScanOcr() async {
+    final user = sl.isRegistered<AuthController>()
+        ? sl<AuthController>().currentUser
+        : null;
+    if (user == null ||
+        !user.isEkycVerified ||
+        user.idCardNumber == null ||
+        user.idCardNumber!.trim().length != 12) {
+      AppSnackBar.showError(
+        context,
+        'Vui lòng xác thực định danh eKYC CCCD ở Hồ sơ cá nhân trước khi bóc tách hợp đồng.',
+      );
+      return;
+    }
+
     final imageUploadService = sl<ImageUploadService>();
-    final contractScanner = sl<LoanContractScannerService>();
 
     // 1. Cho phép người dùng chụp ảnh hợp đồng từ Camera hoặc chọn từ Thư viện
     final pickedFile = await imageUploadService.pickImageOnly(
       context,
       title: 'Chụp hoặc chọn ảnh hợp đồng',
     );
-    if (pickedFile == null) return;
+    if (pickedFile == null || !mounted) return;
 
+    final previousFileKey = _ocrResult?['contract_file_key']?.toString();
     setState(() {
       _isScanning = true;
     });
 
-    try {
-      // 2. Quét OCR ngay trên thiết bị bằng Google ML Kit (chưa tải lên R2 cho đến khi tạo khoản vay thành công)
-      LoanContractScanResult? localScan;
+    if (previousFileKey != null && previousFileKey.isNotEmpty) {
       try {
-        localScan = await contractScanner.scanContractImage(
-          pickedFile.path,
-          documentCategory: _selectedDocumentCategory,
-        );
+        await sl<StorageRepository>().deleteFile(previousFileKey);
       } catch (_) {}
+    }
 
-      final Map<String, dynamic>? mergedResult =
-          (localScan != null && localScan.isValid)
-          ? {
-              ...localScan.toPrefilledMap(),
-              'local_contract_image_path': pickedFile.path,
-            }
-          : null;
-
+    String? uploadedKey;
+    try {
+      // 2. Tải ảnh hợp đồng lên Cloudflare R2 (private bucket)
+      final uploadRes = await imageUploadService.uploadPickedFile(
+        pickedFile,
+        folder: 'contracts',
+        filePrefix: 'loan_contract',
+        isPublic: false,
+      );
       if (!mounted) return;
-      if (mergedResult == null) {
+      uploadedKey = uploadRes.fileKey;
+      if (!uploadRes.isSuccess || uploadedKey == null || uploadedKey.isEmpty) {
+        throw Exception(
+          uploadRes.errorMessage ??
+              'Không thể tải ảnh hợp đồng lên bộ nhớ lưu trữ.',
+        );
+      }
+
+      // 3. Gửi qua Backend (Gemini 3.5 Flash-Lite) để bóc tách, đối chiếu eKYC & chống trùng lặp
+      final aiResult = await _loanController.scanContractWithAi(
+        contractFileKey: uploadedKey,
+        documentCategory: _selectedDocumentCategory,
+      );
+
+      if (!mounted) {
+        await _cleanupContractFile(uploadedKey);
+        return;
+      }
+
+      if (aiResult == null || aiResult.isEmpty) {
+        await _cleanupContractFile(uploadedKey);
+        if (!mounted) return;
         setState(() {
           _isScanning = false;
         });
         AppSnackBar.showError(
           context,
-          'Không nhận diện được thông tin hợp đồng từ ảnh. Vui lòng chụp lại rõ nét hơn.',
+          _loanController.errorMessage ??
+              'Không nhận diện được thông tin hợp đồng từ ảnh. Vui lòng chụp lại rõ nét hơn.',
         );
         return;
       }
+
+      final Map<String, dynamic> mergedResult = {
+        ...aiResult,
+        'contract_file_key': aiResult['contract_file_key'] ?? uploadedKey,
+        'local_contract_image_path': pickedFile.path,
+      };
 
       setState(() {
         _isScanning = false;
@@ -146,9 +186,12 @@ class _LoanCollateralOcrScreenState extends State<LoanCollateralOcrScreen>
       });
       AppSnackBar.showSuccess(
         context,
-        'Đã bóc tách thông tin hợp đồng thành công!',
+        'Đã bóc tách & kiểm định hợp đồng thành công!',
       );
     } catch (e) {
+      if (uploadedKey != null && uploadedKey.isNotEmpty) {
+        await _cleanupContractFile(uploadedKey);
+      }
       if (mounted) {
         setState(() {
           _isScanning = false;
@@ -159,6 +202,12 @@ class _LoanCollateralOcrScreenState extends State<LoanCollateralOcrScreen>
         );
       }
     }
+  }
+
+  Future<void> _cleanupContractFile(String fileKey) async {
+    try {
+      await sl<StorageRepository>().deleteFile(fileKey);
+    } catch (_) {}
   }
 
   void _showAddCollateralDialog() {
@@ -236,20 +285,45 @@ class _LoanCollateralOcrScreenState extends State<LoanCollateralOcrScreen>
             onRetry: _loadInitialData,
           );
         }
-        final totalCollateralVal = _loanController.totalCollateralValue > 0
-            ? _loanController.totalCollateralValue
-            : collaterals.fold(0.0, (sum, c) => sum + c.value);
+        final totalCollateralVal = widget.loanId != null
+            ? collaterals.fold(0.0, (sum, c) => sum + c.value)
+            : _loanController.portfolioPledgedCollateralValue;
         double outstandingForLtv = _loanController.portfolioSecuredDebt;
         double ltv = _loanController.portfolioLtvRatio;
+        double? sharedSecuredDebt;
+        int sharedLoanCount = 0;
         if (widget.loanId != null) {
           final targetLoan = _loanController.loans
               .where((l) => l.id.toString() == widget.loanId)
               .firstOrNull;
           if (targetLoan != null) {
             outstandingForLtv = targetLoan.outstandingAmount;
-            ltv = totalCollateralVal > 0
-                ? (outstandingForLtv / totalCollateralVal).clamp(0.0, 2.0)
-                : 0.0;
+            ltv =
+                targetLoan.ltvRatio ??
+                (totalCollateralVal > 0
+                    ? (outstandingForLtv / totalCollateralVal).clamp(0.0, 2.0)
+                    : 0.0);
+            if (targetLoan.sharedLoanCount > 1 &&
+                targetLoan.sharedSecuredDebt != null) {
+              sharedSecuredDebt = targetLoan.sharedSecuredDebt;
+              sharedLoanCount = targetLoan.sharedLoanCount;
+            } else {
+              final sharedLoanIds = <String>{};
+              double totalSecuredOnCollaterals = 0.0;
+              for (final c in collaterals) {
+                sharedLoanIds.addAll(c.linkedLoanIds);
+                totalSecuredOnCollaterals += c.totalSecuredDebt;
+              }
+              final isShared =
+                  sharedLoanIds.length > 1 ||
+                  totalSecuredOnCollaterals > outstandingForLtv + 1.0;
+              if (isShared) {
+                sharedSecuredDebt = totalSecuredOnCollaterals;
+                sharedLoanCount = sharedLoanIds.length > 1
+                    ? sharedLoanIds.length
+                    : 2;
+              }
+            }
           }
         }
 
@@ -263,7 +337,12 @@ class _LoanCollateralOcrScreenState extends State<LoanCollateralOcrScreen>
                 ltvRatio: ltv,
                 outstandingAmount: outstandingForLtv,
                 collateralValue: totalCollateralVal,
+                sharedSecuredDebt: sharedSecuredDebt,
+                sharedLoanCount: sharedLoanCount,
                 debtLabel: widget.loanId == null ? 'Dư nợ có TSBĐ' : 'Dư nợ',
+                collateralLabel: widget.loanId == null
+                    ? 'TSBĐ đang thế chấp'
+                    : 'TSBĐ',
               ),
               const SizedBox(height: 18.0),
 
@@ -446,31 +525,56 @@ class _LoanCollateralOcrScreenState extends State<LoanCollateralOcrScreen>
               runSpacing: 6.0,
               children: [
                 if (!item.hasLegalDocument) ...[
-                  OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      side: const BorderSide(color: AppColors.border),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10.0,
-                        vertical: 4.0,
-                      ),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(8.0),
-                      ),
-                    ),
-                    onPressed: () => _handleUploadCollateralDocument(item),
-                    icon: const Icon(
-                      Icons.upload_file_outlined,
-                      size: 14.0,
-                      color: AppColors.textSecondary,
-                    ),
-                    label: const Text(
-                      'Tải giấy tờ',
-                      style: TextStyle(
-                        fontSize: 11.0,
-                        color: AppColors.textSecondary,
-                      ),
-                    ),
+                  Builder(
+                    builder: (context) {
+                      final isUploading = _uploadingAssetIds.contains(item.id);
+                      return OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          side: BorderSide(
+                            color: isUploading
+                                ? AppColors.primary
+                                : AppColors.border,
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10.0,
+                            vertical: 4.0,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8.0),
+                          ),
+                        ),
+                        onPressed: isUploading
+                            ? null
+                            : () => _handleUploadCollateralDocument(item),
+                        icon: isUploading
+                            ? const SizedBox(
+                                width: 14.0,
+                                height: 14.0,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2.0,
+                                  color: AppColors.primary,
+                                ),
+                              )
+                            : const Icon(
+                                Icons.upload_file_outlined,
+                                size: 14.0,
+                                color: AppColors.textSecondary,
+                              ),
+                        label: Text(
+                          isUploading ? 'Đang xử lý...' : 'Tải giấy tờ',
+                          style: TextStyle(
+                            fontSize: 11.0,
+                            color: isUploading
+                                ? AppColors.primary
+                                : AppColors.textSecondary,
+                            fontWeight: isUploading
+                                ? FontWeight.w600
+                                : FontWeight.normal,
+                          ),
+                        ),
+                      );
+                    },
                   ),
                   Container(
                     padding: const EdgeInsets.symmetric(
@@ -661,6 +765,10 @@ class _LoanCollateralOcrScreenState extends State<LoanCollateralOcrScreen>
     );
     if (picked == null || !mounted) return;
 
+    setState(() {
+      _uploadingAssetIds.add(item.id);
+    });
+
     try {
       await CollateralScannerService().scanAndVerify(
         picked.path,
@@ -693,6 +801,12 @@ class _LoanCollateralOcrScreenState extends State<LoanCollateralOcrScreen>
         context,
         e.toString().replaceAll('Exception: ', ''),
       );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _uploadingAssetIds.remove(item.id);
+        });
+      }
     }
   }
 
@@ -942,6 +1056,11 @@ class _LoanCollateralOcrScreenState extends State<LoanCollateralOcrScreen>
                         _buildReviewRow(
                           'Tài sản bảo đảm gợi ý',
                           _ocrResult!['collateral_hint'].toString(),
+                        ),
+                      if (_ocrResult!['matched_collateral_name'] != null)
+                        _buildReviewRow(
+                          'TSBĐ đã khớp tự động',
+                          _ocrResult!['matched_collateral_name'].toString(),
                         ),
 
                       const SizedBox(height: 16.0),

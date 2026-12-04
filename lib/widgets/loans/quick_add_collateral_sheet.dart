@@ -6,11 +6,11 @@ import '../../controllers/loan_controller.dart';
 import '../../models/collateral_model.dart';
 import '../../repositories/interfaces/storage_repository.dart';
 import '../../service_locator.dart';
-import '../../services/collateral_scanner_service.dart';
 import '../../services/image_upload_service.dart';
 import '../widget.dart';
 
-/// Modal BottomSheet thêm tài sản bảo đảm hoàn toàn tự động qua quét chứng từ (không cho nhập tay)
+/// Modal BottomSheet thêm tài sản bảo đảm thông qua thẩm định bên thứ 3 (Gemini Vision qua Backend).
+/// Không cho phép nhập tay giá trị hay thông tin tài sản.
 class QuickAddCollateralSheet extends StatefulWidget {
   final LoanController loanController;
   final ValueChanged<CollateralModel> onCollateralAdded;
@@ -51,14 +51,31 @@ class QuickAddCollateralSheet extends StatefulWidget {
 }
 
 class _QuickAddCollateralSheetState extends State<QuickAddCollateralSheet> {
-  final CollateralScannerService _scanner = CollateralScannerService();
   String _selectedType = 'REAL_ESTATE';
   bool _isLoading = false;
-  bool _isScanningDoc = false;
+  bool _isAppraising = false;
   XFile? _pickedDocFile;
-  CollateralScanResult? _scanResult;
+  String? _uploadedFileKey;
+  CollateralAppraisalResult? _appraisalResult;
+  bool _savedSuccessfully = false;
   String? _inlineError;
   String? _inlineSuccess;
+
+  @override
+  void dispose() {
+    if (!_savedSuccessfully && _uploadedFileKey != null) {
+      _cleanupUploadedFile(_uploadedFileKey!);
+    }
+    super.dispose();
+  }
+
+  Future<void> _cleanupUploadedFile(String fileKey) async {
+    try {
+      if (sl.isRegistered<StorageRepository>()) {
+        await sl<StorageRepository>().deleteFile(fileKey);
+      }
+    } catch (_) {}
+  }
 
   String _formatCurrency(num amount) {
     final str = amount.round().toString();
@@ -72,7 +89,7 @@ class _QuickAddCollateralSheetState extends State<QuickAddCollateralSheet> {
     return '${buffer.toString()} đ';
   }
 
-  Future<void> _handleScanLegalDoc() async {
+  Future<void> _handleUploadAndAppraise() async {
     final user = sl.isRegistered<AuthController>()
         ? sl<AuthController>().currentUser
         : null;
@@ -92,45 +109,82 @@ class _QuickAddCollateralSheetState extends State<QuickAddCollateralSheet> {
     final picked = await uploadService.pickImageOnly(
       context,
       title: 'Chụp / Chọn Giấy tờ pháp lý tài sản',
+      maxWidth: 1600,
+      maxHeight: 1600,
+      imageQuality: 85,
     );
     if (picked == null || !mounted) return;
 
+    final previousKey = _uploadedFileKey;
     setState(() {
-      _isScanningDoc = true;
+      _isAppraising = true;
       _inlineError = null;
       _inlineSuccess = null;
+      _appraisalResult = null;
+      _pickedDocFile = picked;
     });
 
+    if (previousKey != null) {
+      await _cleanupUploadedFile(previousKey);
+      _uploadedFileKey = null;
+    }
+
+    String? newUploadedKey;
     try {
-      final scanned = await _scanner.scanAndVerify(
-        picked.path,
-        assetType: _selectedType,
-        expectedIdCardNumber: user.idCardNumber!,
-        expectedOwnerName: user.fullName,
+      // 1. Tải ảnh chứng từ lên Cloudflare R2 (private bucket)
+      final uploadRes = await uploadService.uploadPickedFile(
+        picked,
+        folder: 'legal-documents',
+        filePrefix: 'asset_doc',
+        isPublic: false,
       );
 
-      final config = CollateralModel.getConfig(_selectedType);
-      if (scanned.extractedValue < config.minValue ||
-          scanned.extractedValue > config.maxValue) {
+      if (!mounted) return;
+      newUploadedKey = uploadRes.fileKey;
+      if (!uploadRes.isSuccess ||
+          newUploadedKey == null ||
+          newUploadedKey.isEmpty) {
         throw Exception(
-          'Giá trị trên chứng từ (${_formatCurrency(scanned.extractedValue)}) nằm ngoài hạn mức ${config.displayName} (${config.limitRangeText}).',
+          uploadRes.errorMessage ?? 'Không thể tải giấy tờ lên bộ nhớ lưu trữ.',
+        );
+      }
+
+      // 2. Gửi ảnh qua Backend để bên thứ 3 (Gemini 3.5 Flash-Lite) thẩm định & kiểm tra trùng lặp
+      final appraisal = await widget.loanController.appraiseCollateral(
+        assetType: _selectedType,
+        legalDocumentUrl: newUploadedKey,
+      );
+
+      if (!mounted) {
+        await _cleanupUploadedFile(newUploadedKey);
+        return;
+      }
+
+      if (appraisal == null) {
+        throw Exception(
+          widget.loanController.errorMessage ??
+              'Không thể thẩm định chứng từ tài sản. Vui lòng thử lại.',
         );
       }
 
       setState(() {
-        _scanResult = scanned;
-        _pickedDocFile = picked;
-        _isScanningDoc = false;
+        _uploadedFileKey = newUploadedKey;
+        _appraisalResult = appraisal;
+        _isAppraising = false;
         _inlineError = null;
         _inlineSuccess =
-            'Đã kiểm định chính chủ (${scanned.ownerIdCard})! Bấm Lưu để hoàn tất.';
+            'Bên thứ 3 đã thẩm định hợp lệ (${appraisal.appraisalId})! Bấm Lưu để hoàn tất.';
       });
     } catch (e) {
+      if (newUploadedKey != null) {
+        await _cleanupUploadedFile(newUploadedKey);
+      }
       if (!mounted) return;
       setState(() {
-        _isScanningDoc = false;
-        _scanResult = null;
+        _isAppraising = false;
+        _appraisalResult = null;
         _pickedDocFile = null;
+        _uploadedFileKey = null;
         _inlineError = e.toString().replaceAll('Exception: ', '');
       });
     }
@@ -143,7 +197,7 @@ class _QuickAddCollateralSheetState extends State<QuickAddCollateralSheet> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SizedBox(
-            width: 112.0,
+            width: 118.0,
             child: Text(
               label,
               style: const TextStyle(
@@ -204,7 +258,7 @@ class _QuickAddCollateralSheetState extends State<QuickAddCollateralSheet> {
                     borderRadius: BorderRadius.circular(10.0),
                   ),
                   child: const Icon(
-                    Icons.add_home_work_outlined,
+                    Icons.verified_user_outlined,
                     color: AppColors.primary,
                     size: 20.0,
                   ),
@@ -215,7 +269,7 @@ class _QuickAddCollateralSheetState extends State<QuickAddCollateralSheet> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Đăng ký tài sản bảo đảm mới',
+                        'Thẩm định & Đăng ký tài sản bảo đảm',
                         style: TextStyle(
                           fontSize: 16.0,
                           fontWeight: FontWeight.bold,
@@ -223,7 +277,7 @@ class _QuickAddCollateralSheetState extends State<QuickAddCollateralSheet> {
                         ),
                       ),
                       Text(
-                        'Bắt buộc trích xuất trực tiếp từ ảnh giấy tờ chính chủ',
+                        'Gửi ảnh chứng từ qua đối tác thẩm định độc lập',
                         style: TextStyle(
                           fontSize: 11.5,
                           color: AppColors.textSecondary,
@@ -266,17 +320,24 @@ class _QuickAddCollateralSheetState extends State<QuickAddCollateralSheet> {
                   child: Text(e.value.displayName),
                 );
               }).toList(),
-              onChanged: (val) {
-                if (val != null && val != _selectedType) {
-                  setState(() {
-                    _selectedType = val;
-                    _scanResult = null;
-                    _pickedDocFile = null;
-                    _inlineError = null;
-                    _inlineSuccess = null;
-                  });
-                }
-              },
+              onChanged: (_isAppraising || _isLoading)
+                  ? null
+                  : (val) async {
+                      if (val != null && val != _selectedType) {
+                        final oldKey = _uploadedFileKey;
+                        setState(() {
+                          _selectedType = val;
+                          _appraisalResult = null;
+                          _pickedDocFile = null;
+                          _uploadedFileKey = null;
+                          _inlineError = null;
+                          _inlineSuccess = null;
+                        });
+                        if (oldKey != null) {
+                          await _cleanupUploadedFile(oldKey);
+                        }
+                      }
+                    },
             ),
             const SizedBox(height: 6.0),
             Text(
@@ -288,26 +349,28 @@ class _QuickAddCollateralSheetState extends State<QuickAddCollateralSheet> {
             ),
             const SizedBox(height: 14.0),
 
-            // 2. Chụp / Tải giấy tờ pháp lý (bắt buộc, không cho nhập tay)
+            // 2. Chụp / Tải giấy tờ pháp lý gửi bên thứ 3 thẩm định
             InkWell(
-              onTap: _isScanningDoc ? null : _handleScanLegalDoc,
+              onTap: (_isAppraising || _isLoading)
+                  ? null
+                  : _handleUploadAndAppraise,
               borderRadius: BorderRadius.circular(12.0),
               child: Container(
                 padding: const EdgeInsets.all(14.0),
                 decoration: BoxDecoration(
-                  color: _pickedDocFile != null
+                  color: _appraisalResult != null
                       ? AppColors.success.withValues(alpha: 0.08)
                       : AppColors.primarySoft,
                   borderRadius: BorderRadius.circular(12.0),
                   border: Border.all(
-                    color: _pickedDocFile != null
+                    color: _appraisalResult != null
                         ? AppColors.success
                         : AppColors.primary.withValues(alpha: 0.35),
                   ),
                 ),
                 child: Row(
                   children: [
-                    if (_isScanningDoc)
+                    if (_isAppraising)
                       const SizedBox(
                         width: 24.0,
                         height: 24.0,
@@ -315,10 +378,10 @@ class _QuickAddCollateralSheetState extends State<QuickAddCollateralSheet> {
                       )
                     else
                       Icon(
-                        _pickedDocFile != null
+                        _appraisalResult != null
                             ? Icons.verified_rounded
                             : Icons.document_scanner_outlined,
-                        color: _pickedDocFile != null
+                        color: _appraisalResult != null
                             ? AppColors.success
                             : AppColors.primary,
                         size: 24.0,
@@ -329,22 +392,26 @@ class _QuickAddCollateralSheetState extends State<QuickAddCollateralSheet> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            _pickedDocFile != null
-                                ? 'Đã kiểm định chứng từ hợp lệ'
-                                : 'Chụp / Tải giấy tờ pháp lý (Bắt buộc)',
+                            _isAppraising
+                                ? 'Đang gửi ảnh sang bên thứ 3 thẩm định...'
+                                : (_appraisalResult != null
+                                      ? 'Đã thẩm định chứng từ hợp lệ'
+                                      : 'Chụp / Tải giấy tờ để thẩm định (Bắt buộc)'),
                             style: TextStyle(
                               fontSize: 13.0,
                               fontWeight: FontWeight.w700,
-                              color: _pickedDocFile != null
+                              color: _appraisalResult != null
                                   ? AppColors.success
                                   : AppColors.primary,
                             ),
                           ),
                           const SizedBox(height: 2.0),
                           Text(
-                            _pickedDocFile != null
-                                ? 'Chạm để quét lại giấy tờ khác'
-                                : 'Sổ hồng / Cavet xe / Sổ tiết kiệm / Chứng thư thẩm định có ghi giá trị',
+                            _isAppraising
+                                ? 'Đang kiểm tra thật/giả, chính chủ eKYC, thời hạn & chống trùng lặp'
+                                : (_appraisalResult != null
+                                      ? 'Chạm để gửi ảnh chứng từ khác'
+                                      : 'Sổ hồng / Cavet xe / Sổ tiết kiệm / Chứng thư thẩm định'),
                             style: const TextStyle(
                               fontSize: 11.0,
                               color: AppColors.textSecondary,
@@ -358,8 +425,8 @@ class _QuickAddCollateralSheetState extends State<QuickAddCollateralSheet> {
               ),
             ),
 
-            // 3. Khung kết quả trích xuất tự động (chỉ đọc)
-            if (_scanResult != null) ...[
+            // 3. Kết quả thẩm định từ bên thứ 3 (chỉ đọc)
+            if (_appraisalResult != null) ...[
               const SizedBox(height: 14.0),
               Container(
                 padding: const EdgeInsets.all(14.0),
@@ -380,7 +447,7 @@ class _QuickAddCollateralSheetState extends State<QuickAddCollateralSheet> {
                         ),
                         SizedBox(width: 6.0),
                         Text(
-                          'THÔNG TIN TRÍCH XUẤT TỰ ĐỘNG',
+                          'KẾT QUẢ THẨM ĐỊNH BÊN THỨ 3',
                           style: TextStyle(
                             fontSize: 11.5,
                             fontWeight: FontWeight.w700,
@@ -390,22 +457,35 @@ class _QuickAddCollateralSheetState extends State<QuickAddCollateralSheet> {
                       ],
                     ),
                     const SizedBox(height: 10.0),
-                    _buildInfoRow('Tên tài sản:', _scanResult!.extractedName),
+                    _buildInfoRow('Tên tài sản:', _appraisalResult!.assetName),
                     _buildInfoRow(
-                      'Giá trị định giá:',
-                      _formatCurrency(_scanResult!.extractedValue),
+                      'Giá trị thẩm định:',
+                      _formatCurrency(_appraisalResult!.appraisedValue),
                       valueColor: AppColors.primary,
                     ),
-                    _buildInfoRow('CCCD chủ sở hữu:', _scanResult!.ownerIdCard),
-                    if (_scanResult!.certificateNumber != null)
+                    if (_appraisalResult!.ownerIdCard != null)
+                      _buildInfoRow(
+                        'CCCD chính chủ:',
+                        _appraisalResult!.ownerIdCard!,
+                      ),
+                    if (_appraisalResult!.certificateNumber != null)
                       _buildInfoRow(
                         'Mã chứng từ / BKS:',
-                        _scanResult!.certificateNumber!,
+                        _appraisalResult!.certificateNumber!,
+                      ),
+                    if (_appraisalResult!.issuerName != null)
+                      _buildInfoRow(
+                        'Đơn vị phát hành:',
+                        _appraisalResult!.issuerName!,
                       ),
                     _buildInfoRow(
-                      'Thẩm quyền:',
-                      'Đủ điều kiện thế chấp',
+                      'Đơn vị thẩm định:',
+                      'Gemini 3.5 Flash-Lite (${_appraisalResult!.appraisalId})',
                       valueColor: AppColors.success,
+                    ),
+                    _buildInfoRow(
+                      'Kết luận:',
+                      _appraisalResult!.appraisalSummary,
                     ),
                   ],
                 ),
@@ -493,14 +573,15 @@ class _QuickAddCollateralSheetState extends State<QuickAddCollateralSheet> {
                   ),
                   elevation: 0,
                 ),
-                onPressed: (_isLoading || _isScanningDoc)
+                onPressed: (_isLoading || _isAppraising)
                     ? null
                     : () async {
-                        if (_pickedDocFile == null || _scanResult == null) {
+                        if (_pickedDocFile == null ||
+                            _appraisalResult == null) {
                           setState(() {
                             _inlineSuccess = null;
                             _inlineError =
-                                'Vui lòng chụp/tải lên và kiểm định giấy tờ pháp lý hợp lệ trước khi lưu.';
+                                'Vui lòng tải lên ảnh chứng từ và hoàn tất thẩm định bên thứ 3 trước khi lưu.';
                           });
                           return;
                         }
@@ -510,89 +591,56 @@ class _QuickAddCollateralSheetState extends State<QuickAddCollateralSheet> {
                           _inlineError = null;
                         });
 
-                        // Chỉ đẩy ảnh lên R2 khi người dùng bấm Lưu chính thức
-                        final uploadRes = await sl<ImageUploadService>()
-                            .uploadPickedFile(
-                              _pickedDocFile!,
-                              folder: 'legal-documents',
-                              filePrefix: 'asset_doc',
-                              isPublic: false,
+                        final success = await widget.loanController
+                            .addCollateral(
+                              name: _appraisalResult!.assetName,
+                              type: _appraisalResult!.assetType,
+                              value: _appraisalResult!.appraisedValue,
+                              appraisalId: _appraisalResult!.appraisalId,
+                              loanId: widget.loanId,
+                              description: _appraisalResult!.appraisalSummary,
+                              legalDocumentUrl:
+                                  _appraisalResult!.legalDocumentUrl,
+                              certificateNumber:
+                                  _appraisalResult!.certificateNumber,
+                              valuationDate: _appraisalResult!.valuationDate,
                             );
-
-                        if (!context.mounted) return;
-                        final uploadedKey = uploadRes.fileKey;
-                        if (!uploadRes.isSuccess ||
-                            uploadedKey == null ||
-                            uploadedKey.isEmpty) {
-                          setState(() {
-                            _isLoading = false;
-                            _inlineError =
-                                uploadRes.errorMessage ??
-                                'Không thể tải giấy tờ lên Cloudflare R2.';
-                          });
-                          return;
-                        }
-
-                        final success = await widget.loanController.addCollateral(
-                          name: _scanResult!.extractedName,
-                          type: _selectedType,
-                          value: _scanResult!.extractedValue,
-                          loanId: widget.loanId,
-                          description:
-                              'Xác thực tự động từ chứng từ chính chủ (${_scanResult!.ownerIdCard})',
-                          legalDocumentUrl: uploadedKey,
-                          certificateNumber: _scanResult!.certificateNumber,
-                          valuationDate: DateTime.now()
-                              .toIso8601String()
-                              .split('T')
-                              .first,
-                        );
-
-                        if (!success) {
-                          // Rollback xóa ảnh vừa đẩy lên R2 nếu lưu tài sản thất bại
-                          try {
-                            await sl<StorageRepository>().deleteFile(
-                              uploadedKey,
-                            );
-                          } catch (_) {}
-                        }
 
                         if (!context.mounted) return;
                         setState(() => _isLoading = false);
 
                         if (success &&
                             widget.loanController.collaterals.isNotEmpty) {
+                          _savedSuccessfully = true;
                           final created =
                               widget.loanController.collaterals.first;
                           Navigator.pop(context);
                           widget.onCollateralAdded(created);
                           AppSnackBar.showSuccess(
                             context,
-                            'Đã đăng ký tài sản "${_scanResult!.extractedName}" (${_formatCurrency(_scanResult!.extractedValue)})!',
+                            'Đã lưu tài sản "${created.name}" (${_formatCurrency(created.value)})!',
                           );
                         } else {
                           setState(() {
                             _inlineError =
                                 widget.loanController.errorMessage ??
-                                'Không thể thêm tài sản.';
+                                'Không thể lưu tài sản bảo đảm. Vui lòng thử lại.';
                           });
                         }
                       },
                 child: _isLoading
                     ? const SizedBox(
-                        height: 20.0,
                         width: 20.0,
+                        height: 20.0,
                         child: CircularProgressIndicator(
+                          color: Colors.white,
                           strokeWidth: 2.0,
-                          valueColor: AlwaysStoppedAnimation<Color>(
-                            Colors.white,
-                          ),
                         ),
                       )
                     : const Text(
-                        'Lưu & Sử dụng tài sản này',
+                        'Lưu tài sản bảo đảm',
                         style: TextStyle(
-                          fontSize: 14.0,
+                          fontSize: 15.0,
                           fontWeight: FontWeight.bold,
                         ),
                       ),

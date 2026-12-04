@@ -48,6 +48,7 @@ class SocketIoRealtimeDriver implements RealtimeSocketDriver {
       socket.on(eventName, (data) => onEvent(eventName, data));
     }
     socket.onConnect((_) => onEvent('socket_connected', null));
+    socket.onReconnect((_) => onEvent('socket_connected', null));
     socket.onDisconnect((_) => onEvent('socket_disconnected', null));
     socket.onConnectError((err) => onEvent('socket_disconnected', err));
     socket.connect();
@@ -84,7 +85,7 @@ class RealtimeService {
 
   RealtimeService({
     RealtimeSocketDriver? driver,
-    this.debounceDuration = const Duration(milliseconds: 300),
+    this.debounceDuration = const Duration(milliseconds: 800),
   }) : _driver = driver ?? SocketIoRealtimeDriver();
 
   bool get isConnected => _isConnected;

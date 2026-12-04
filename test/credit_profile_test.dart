@@ -294,12 +294,14 @@ void main() {
           ),
         );
 
-        expect(find.text('60%'), findsOneWidget);
+        expect(find.text('90%'), findsOneWidget);
+        expect(find.text('Nguy cơ cao (>85%)'), findsOneWidget);
         expect(
-          find.textContaining('TSBĐ đang bảo đảm chung cho 2 khoản vay'),
+          find.textContaining('TSBĐ dùng chung cho 2 khoản vay'),
           findsOneWidget,
         );
-        expect(find.textContaining('LTV thực tế: 90%'), findsOneWidget);
+        expect(find.textContaining('Khoản này:'), findsOneWidget);
+        expect(find.textContaining('(60%)'), findsOneWidget);
       },
     );
   });

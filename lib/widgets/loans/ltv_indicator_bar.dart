@@ -3,10 +3,10 @@ import 'package:flutter/material.dart';
 import '../common/app_colors.dart';
 
 /// Thanh chỉ số LTV (Loan-to-Value) - Tỷ lệ dư nợ trên giá trị tài sản bảo đảm
-/// Đổi màu linh hoạt theo mức độ an toàn:
-/// <= 50%: Xanh lá (An toàn)
-/// 50% - 70%: Vàng cam (Trung bình / Chấp nhận được)
-/// > 70%: Đỏ (Rủi ro cao)
+/// Đổi màu linh hoạt theo mức độ an toàn chuẩn Backend:
+/// <= 70%: Xanh lá (An toàn)
+/// 70% - 85%: Vàng cam (Cảnh báo)
+/// > 85%: Đỏ (Nguy cơ cao)
 class LtvIndicatorBar extends StatelessWidget {
   final double ltvRatio; // ví dụ: 0.45 (45%)
   final double? outstandingAmount;
@@ -15,6 +15,7 @@ class LtvIndicatorBar extends StatelessWidget {
   final double? sharedSecuredDebt;
   final int sharedLoanCount;
   final String debtLabel;
+  final String collateralLabel;
 
   const LtvIndicatorBar({
     super.key,
@@ -25,6 +26,7 @@ class LtvIndicatorBar extends StatelessWidget {
     this.sharedSecuredDebt,
     this.sharedLoanCount = 0,
     this.debtLabel = 'Dư nợ',
+    this.collateralLabel = 'TSBĐ',
   });
 
   String _formatCurrency(num amount) {
@@ -39,21 +41,42 @@ class LtvIndicatorBar extends StatelessWidget {
     return '${buffer.toString()} đ';
   }
 
+  double get _effectiveRatio {
+    if (sharedLoanCount > 1 &&
+        sharedSecuredDebt != null &&
+        collateralValue != null &&
+        collateralValue! > 0) {
+      return sharedSecuredDebt! / collateralValue!;
+    }
+    return ltvRatio;
+  }
+
   Color get statusColor {
-    if (ltvRatio <= 0.50) return AppColors.success;
-    if (ltvRatio <= 0.70) return AppColors.warning;
+    final ratio = _effectiveRatio;
+    if (ratio <= 0.70) return AppColors.success;
+    if (ratio <= 0.85) return AppColors.warning;
     return AppColors.error;
   }
 
   String get statusLabel {
-    if (ltvRatio <= 0.50) return 'An toàn (≤50%)';
-    if (ltvRatio <= 0.70) return 'Trung bình (50-70%)';
-    return 'Cảnh báo rủi ro (>70%)';
+    final ratio = _effectiveRatio;
+    if (ratio <= 0.70) return 'An toàn (≤70%)';
+    if (ratio <= 0.85) return 'Cảnh báo (70-85%)';
+    return 'Nguy cơ cao (>85%)';
+  }
+
+  String _formatPercent(double ratio) {
+    final pct = ratio * 100;
+    if ((pct - pct.round()).abs() < 0.05) {
+      return '${pct.round()}%';
+    }
+    return '${pct.toStringAsFixed(1)}%';
   }
 
   @override
   Widget build(BuildContext context) {
-    final percentInt = (ltvRatio * 100).round();
+    final effective = _effectiveRatio;
+    final percentText = _formatPercent(effective);
     final color = statusColor;
 
     return Container(
@@ -134,7 +157,7 @@ class LtvIndicatorBar extends StatelessWidget {
               ),
               const SizedBox(width: 8.0),
               Text(
-                '$percentInt%',
+                percentText,
                 style: TextStyle(
                   fontSize: 16.0,
                   fontWeight: FontWeight.w800,
@@ -147,7 +170,7 @@ class LtvIndicatorBar extends StatelessWidget {
           ClipRRect(
             borderRadius: BorderRadius.circular(6.0),
             child: LinearProgressIndicator(
-              value: ltvRatio.clamp(0.0, 1.0),
+              value: effective.clamp(0.0, 1.0),
               minHeight: 8.0,
               backgroundColor: AppColors.border,
               valueColor: AlwaysStoppedAnimation<Color>(color),
@@ -178,7 +201,7 @@ class LtvIndicatorBar extends StatelessWidget {
                     fit: BoxFit.scaleDown,
                     alignment: Alignment.centerRight,
                     child: Text(
-                      'TSBĐ: ${_formatCurrency(collateralValue!)}',
+                      '$collateralLabel: ${_formatCurrency(collateralValue!)}',
                       style: const TextStyle(
                         fontSize: 11.0,
                         fontWeight: FontWeight.w600,
@@ -209,7 +232,7 @@ class LtvIndicatorBar extends StatelessWidget {
                 ),
               ),
               child: Text(
-                'TSBĐ đang bảo đảm chung cho $sharedLoanCount khoản vay • Tổng dư nợ trên TSBĐ: ${_formatCurrency(sharedSecuredDebt!)} (LTV thực tế: ${((sharedSecuredDebt! / collateralValue!) * 100).round()}%)',
+                'TSBĐ dùng chung cho $sharedLoanCount khoản vay • Khoản này: ${_formatCurrency(outstandingAmount ?? 0)} (${(ltvRatio * 100).round()}%) • Tổng nợ trên TSBĐ: ${_formatCurrency(sharedSecuredDebt!)}',
                 style: const TextStyle(
                   fontSize: 11.0,
                   color: AppColors.warning,

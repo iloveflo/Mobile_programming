@@ -37,10 +37,12 @@ class _LoanDetailScreenState extends State<LoanDetailScreen> {
     if (!_initialized) {
       _initialized = true;
       if (_activeLoanId.isEmpty) {
-        final args =
-            ModalRoute.of(context)?.settings.arguments as Map<String, dynamic>?;
-        _activeLoanId = (args?['loanId'] as String?) ?? '';
-        final passedLoan = args?['loan'] as LoanModel?;
+        final rawArgs = ModalRoute.of(context)?.settings.arguments;
+        final args = rawArgs is Map ? rawArgs : null;
+        _activeLoanId = args?['loanId']?.toString() ?? '';
+        final passedLoan = args?['loan'] is LoanModel
+            ? args!['loan'] as LoanModel
+            : null;
         if (passedLoan != null) {
           _loanController.selectLoan(passedLoan);
           _activeLoanId = passedLoan.id.toString();
@@ -332,12 +334,19 @@ class _LoanDetailScreenState extends State<LoanDetailScreen> {
               final success = await _loanController.removeLoan(
                 loan.id.toString(),
               );
-              if (mounted && success) {
+              if (!mounted) return;
+              if (success) {
                 AppSnackBar.showSuccess(
                   context,
                   'Đã xóa vĩnh viễn khoản vay thành công!',
                 );
                 Navigator.pop(context);
+              } else {
+                AppSnackBar.showError(
+                  context,
+                  _loanController.errorMessage ??
+                      'Không thể xóa khoản vay lúc này.',
+                );
               }
             },
             style: ElevatedButton.styleFrom(
@@ -413,13 +422,16 @@ class _LoanDetailScreenState extends State<LoanDetailScreen> {
                   Icons.more_vert_rounded,
                   color: AppColors.textPrimary,
                 ),
-                onSelected: (value) {
+                onSelected: (value) async {
                   if (value == 'edit') {
-                    Navigator.pushNamed(
+                    await Navigator.pushNamed(
                       context,
                       AppRouter.loanForm,
                       arguments: {'loan': loan},
                     );
+                    if (!mounted) return;
+                    await _loanController.getDetail(_activeLoanId);
+                    await _loanController.fetchLoanDocuments(_activeLoanId);
                   } else if (value == 'close') {
                     _showEarlyPayoffModal(loan);
                   } else if (value == 'simulate') {
@@ -857,22 +869,34 @@ class _LoanDetailScreenState extends State<LoanDetailScreen> {
                 if (collaterals.isNotEmpty) ...[
                   Builder(
                     builder: (_) {
+                      final effectiveIsolatedLtv = loan.ltvRatio ?? ltvRatio;
+                      if (loan.sharedLoanCount > 1 &&
+                          loan.sharedSecuredDebt != null) {
+                        return LtvIndicatorBar(
+                          ltvRatio: effectiveIsolatedLtv,
+                          outstandingAmount: loan.outstandingAmount,
+                          collateralValue: totalCollateralVal,
+                          sharedSecuredDebt: loan.sharedSecuredDebt,
+                          sharedLoanCount: loan.sharedLoanCount,
+                        );
+                      }
                       final sharedLoanIds = <String>{};
-                      double maxSharedDebt = 0.0;
+                      double totalSecuredOnCollaterals = 0.0;
                       for (final c in collaterals) {
                         sharedLoanIds.addAll(c.linkedLoanIds);
-                        if (c.totalSecuredDebt > maxSharedDebt) {
-                          maxSharedDebt = c.totalSecuredDebt;
-                        }
+                        totalSecuredOnCollaterals += c.totalSecuredDebt;
                       }
                       final isShared =
                           sharedLoanIds.length > 1 ||
-                          maxSharedDebt > loan.outstandingAmount + 1.0;
+                          totalSecuredOnCollaterals >
+                              loan.outstandingAmount + 1.0;
                       return LtvIndicatorBar(
-                        ltvRatio: ltvRatio,
+                        ltvRatio: effectiveIsolatedLtv,
                         outstandingAmount: loan.outstandingAmount,
                         collateralValue: totalCollateralVal,
-                        sharedSecuredDebt: isShared ? maxSharedDebt : null,
+                        sharedSecuredDebt: isShared
+                            ? totalSecuredOnCollaterals
+                            : null,
                         sharedLoanCount: isShared
                             ? (sharedLoanIds.length > 1
                                   ? sharedLoanIds.length
@@ -943,11 +967,13 @@ class _LoanDetailScreenState extends State<LoanDetailScreen> {
                     const SizedBox(width: 10.0),
                     Expanded(
                       child: InkWell(
-                        onTap: () {
-                          Navigator.pushNamed(
+                        onTap: () async {
+                          await Navigator.pushNamed(
                             context,
                             AppRouter.loanCollateralOcr,
                           );
+                          if (!mounted) return;
+                          await _loanController.getDetail(_activeLoanId);
                         },
                         borderRadius: BorderRadius.circular(12.0),
                         child: Container(

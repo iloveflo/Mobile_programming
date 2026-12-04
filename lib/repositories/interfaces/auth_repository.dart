@@ -161,6 +161,26 @@ abstract class AuthRepository {
     String? address,
   });
 
+  /// Đăng ký Public Key ECDSA cho xác thực sinh trắc học trên thiết bị hiện tại
+  Future<void> registerBiometric({
+    required String deviceId,
+    required String publicKey,
+  });
+
+  /// Xin chuỗi thử thách (challenge) dùng 1 lần từ Backend để ký vân tay
+  Future<String> requestBiometricChallenge({required String deviceId});
+
+  /// Xác thực chữ ký ECDSA sinh trắc học và cấp phiên đăng nhập mới
+  Future<UserModel> verifyBiometricLogin({
+    required String deviceId,
+    required String challenge,
+    required String signature,
+    bool rememberMe = true,
+  });
+
+  /// Thu hồi liên kết sinh trắc học trên thiết bị hiện tại hoặc toàn bộ thiết bị
+  Future<void> revokeBiometric({String? deviceId});
+
   /// Đăng xuất, hủy phiên làm việc hiện tại
   Future<void> logout();
 }

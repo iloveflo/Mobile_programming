@@ -68,6 +68,7 @@ class _FullFakeApiClient extends ApiClient {
     String endpoint, {
     dynamic body,
     Map<String, String>? headers,
+    Duration? timeout,
   }) async {
     lastEndpoint = endpoint;
     lastBody = body;

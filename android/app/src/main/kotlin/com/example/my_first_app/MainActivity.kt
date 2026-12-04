@@ -8,6 +8,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
@@ -22,9 +23,14 @@ import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.PrivateKey
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -36,6 +42,45 @@ class MainActivity : FlutterFragmentActivity() {
     private val notifPermissionRequestCode = 1001
     private val notifChannelId = "fincredit_reminders"
     private val keystoreAlias = "fincredit_master_key"
+    private val biometricEcAlias = "fincredit_biometric_ec_key"
+
+    private fun generateBiometricEcKeyPair(): String {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        if (keyStore.containsAlias(biometricEcAlias)) {
+            keyStore.deleteEntry(biometricEcAlias)
+        }
+        val kpg = KeyPairGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_EC,
+            "AndroidKeyStore"
+        )
+        val spec = KeyGenParameterSpec.Builder(
+            biometricEcAlias,
+            KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY
+        )
+            .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+            .setDigests(KeyProperties.DIGEST_SHA256)
+            .build()
+        kpg.initialize(spec)
+        val keyPair = kpg.generateKeyPair()
+        return Base64.encodeToString(keyPair.public.encoded, Base64.NO_WRAP)
+    }
+
+    private fun signWithBiometricEcKey(challenge: String): String {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val privateKey = keyStore.getKey(biometricEcAlias, null) as? PrivateKey
+            ?: throw IllegalStateException("Chưa khởi tạo khóa sinh trắc học trên thiết bị")
+        val signature = Signature.getInstance("SHA256withECDSA")
+        signature.initSign(privateKey)
+        signature.update(challenge.toByteArray(Charsets.UTF_8))
+        return Base64.encodeToString(signature.sign(), Base64.NO_WRAP)
+    }
+
+    private fun deleteBiometricEcKeyPair() {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        if (keyStore.containsAlias(biometricEcAlias)) {
+            keyStore.deleteEntry(biometricEcAlias)
+        }
+    }
 
     private fun getOrCreateKeystoreKey(): SecretKey {
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -242,6 +287,33 @@ class MainActivity : FlutterFragmentActivity() {
                             result.error("DECRYPT_FAILED", e.message, null)
                         }
                     }
+                    "generateBiometricKeyPair" -> {
+                        try {
+                            result.success(generateBiometricEcKeyPair())
+                        } catch (e: Exception) {
+                            result.error("KEYGEN_FAILED", e.message, null)
+                        }
+                    }
+                    "signBiometricChallenge" -> {
+                        val challenge = call.argument<String>("challenge")
+                        if (challenge.isNullOrBlank()) {
+                            result.error("INVALID_INPUT", "Thiếu challenge cần ký", null)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            result.success(signWithBiometricEcKey(challenge))
+                        } catch (e: Exception) {
+                            result.error("SIGN_FAILED", e.message, null)
+                        }
+                    }
+                    "deleteBiometricKeyPair" -> {
+                        try {
+                            deleteBiometricEcKeyPair()
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("DELETE_KEY_FAILED", e.message, null)
+                        }
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -327,5 +399,62 @@ class MainActivity : FlutterFragmentActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "fincredit/image_utils")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "compressToJpeg" -> {
+                        val bytes = call.argument<ByteArray>("bytes")
+                        val maxWidth = call.argument<Int>("maxWidth") ?: 1600
+                        val maxHeight = call.argument<Int>("maxHeight") ?: 1600
+                        val quality = call.argument<Int>("quality") ?: 82
+                        if (bytes == null || bytes.isEmpty()) {
+                            result.error("INVALID_INPUT", "Dữ liệu ảnh trống", null)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            result.success(compressBitmapToJpeg(bytes, maxWidth, maxHeight, quality))
+                        } catch (e: Exception) {
+                            result.error("COMPRESS_FAILED", e.message, null)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun compressBitmapToJpeg(
+        bytes: ByteArray,
+        maxWidth: Int,
+        maxHeight: Int,
+        quality: Int
+    ): ByteArray {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        var sampleSize = 1
+        while (bounds.outWidth / sampleSize > maxWidth * 2 || bounds.outHeight / sampleSize > maxHeight * 2) {
+            sampleSize *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+            ?: throw IllegalStateException("Không thể giải mã dữ liệu ảnh")
+        val ratio = minOf(
+            maxWidth.toFloat() / decoded.width.toFloat(),
+            maxHeight.toFloat() / decoded.height.toFloat(),
+            1.0f
+        )
+        val target = if (ratio < 1.0f) {
+            val w = (decoded.width * ratio).toInt().coerceAtLeast(1)
+            val h = (decoded.height * ratio).toInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(decoded, w, h, true).also {
+                if (it != decoded) decoded.recycle()
+            }
+        } else {
+            decoded
+        }
+        val out = ByteArrayOutputStream()
+        target.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(10, 100), out)
+        target.recycle()
+        return out.toByteArray()
     }
 }

@@ -532,15 +532,29 @@ class _ProfileScreenState extends State<ProfileScreen> {
     if (backendDti != null) {
       final dtiPct = backendDti * 100;
       dtiVal = '${dtiPct.toStringAsFixed(1)}%';
-      dtiSub = dtiPct < 40 ? 'An toàn < 40%' : 'Cần chú ý (>40%)';
-      dtiColor = dtiPct < 40
-          ? const Color(0xFF0284C7)
-          : const Color(0xFFDC2626);
+      if (dtiPct <= 35) {
+        dtiSub = 'An toàn (<= 35%)';
+        dtiColor = const Color(0xFF0284C7);
+      } else if (dtiPct <= 50) {
+        dtiSub = 'Cần chú ý (35–50%)';
+        dtiColor = const Color(0xFFD97706);
+      } else {
+        dtiSub = 'Rủi ro cao (> 50%)';
+        dtiColor = const Color(0xFFDC2626);
+      }
     } else if (income > 0 && monthlyRepayment > 0) {
       final dti = (monthlyRepayment / income * 100);
       dtiVal = '${dti.toStringAsFixed(1)}%';
-      dtiSub = dti < 40 ? 'An toàn < 40%' : 'Cần chú ý (>40%)';
-      dtiColor = dti < 40 ? const Color(0xFF0284C7) : const Color(0xFFDC2626);
+      if (dti <= 35) {
+        dtiSub = 'An toàn (<= 35%)';
+        dtiColor = const Color(0xFF0284C7);
+      } else if (dti <= 50) {
+        dtiSub = 'Cần chú ý (35–50%)';
+        dtiColor = const Color(0xFFD97706);
+      } else {
+        dtiSub = 'Rủi ro cao (> 50%)';
+        dtiColor = const Color(0xFFDC2626);
+      }
     } else if (income > 0 && monthlyRepayment == 0) {
       dtiVal = '0%';
       dtiSub = 'Không có dư nợ';
@@ -910,17 +924,23 @@ class _ProfileScreenState extends State<ProfileScreen> {
       );
     }
 
-    String riskLabel = 'Hạng 2 - Rất tốt';
-    Color riskColor = const Color(0xFF34D399);
-    if (score < 600) {
-      riskLabel = 'Hạng 5 - Cần chú ý';
-      riskColor = const Color(0xFFF87171);
-    } else if (score < 680) {
-      riskLabel = 'Hạng 4 - Trung bình';
-      riskColor = const Color(0xFFFBBF24);
-    } else if (score < 740) {
-      riskLabel = 'Hạng 3 - Tốt';
+    String riskLabel;
+    Color riskColor;
+    if (score >= 750) {
+      riskLabel = 'Hạng 1 - Xuất sắc';
+      riskColor = const Color(0xFF4ADE80);
+    } else if (score >= 680) {
+      riskLabel = 'Hạng 2 - Rất tốt';
       riskColor = const Color(0xFF34D399);
+    } else if (score >= 580) {
+      riskLabel = 'Hạng 3 - Khá';
+      riskColor = const Color(0xFFFBBF24);
+    } else if (score >= 450) {
+      riskLabel = 'Hạng 4 - Trung bình';
+      riskColor = const Color(0xFFFB923C);
+    } else {
+      riskLabel = 'Hạng 5 - Cần cải thiện';
+      riskColor = const Color(0xFFF87171);
     }
 
     return Container(

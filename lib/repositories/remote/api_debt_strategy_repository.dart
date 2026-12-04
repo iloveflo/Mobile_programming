@@ -92,8 +92,11 @@ class ApiDebtStrategyRepository implements DebtStrategyRepository {
                     : res);
           return DebtStrategyModel.fromJson(data);
         }
-      } on Exception {
-        return null;
+      } on ApiException catch (e) {
+        if (e.statusCode == 404) {
+          return null;
+        }
+        rethrow;
       }
       return null;
     });

@@ -91,7 +91,10 @@ class _MainShellScreenState extends State<MainShellScreen>
         final hasLoans =
             sl.isRegistered<LoanController>() &&
             sl<LoanController>().loans.isNotEmpty;
+        final isRateLimited =
+            creditCtrl.errorMessage?.contains('Quá nhiều yêu cầu') == true;
         if (!creditCtrl.isLoading &&
+            !isRateLimited &&
             (creditCtrl.exceptionCode == 'EX-04' ||
                 creditCtrl.exceptionCode == 'EX-03' ||
                 (creditCtrl.isEmptyState && hasLoans))) {

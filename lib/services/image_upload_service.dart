@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../layout/responsive_layout.dart';
@@ -6,13 +9,96 @@ import '../models/storage_upload_model.dart';
 import '../repositories/interfaces/storage_repository.dart';
 import '../widgets/common/app_colors.dart';
 
+typedef ImageCompressor = Future<Uint8List> Function(Uint8List bytes);
+
 /// Dịch vụ tiện ích chọn ảnh từ thiết bị, nén và tải lên Cloudflare R2
 class ImageUploadService {
   final StorageRepository storageRepository;
   final ImagePicker picker;
+  final ImageCompressor _compressor;
 
-  ImageUploadService({required this.storageRepository, ImagePicker? picker})
-    : picker = picker ?? ImagePicker();
+  ImageUploadService({
+    required this.storageRepository,
+    ImagePicker? picker,
+    ImageCompressor? compressor,
+  }) : picker = picker ?? ImagePicker(),
+       _compressor = compressor ?? _defaultJpegCompressor;
+
+  static const MethodChannel _imageChannel = MethodChannel(
+    'fincredit/image_utils',
+  );
+
+  static Future<Uint8List> _defaultJpegCompressor(Uint8List bytes) async {
+    if (!Platform.isAndroid) return bytes;
+    final compressed = await _imageChannel.invokeMethod<Uint8List>(
+      'compressToJpeg',
+      {'bytes': bytes, 'maxWidth': 1600, 'maxHeight': 1600, 'quality': 82},
+    );
+    return compressed ?? bytes;
+  }
+
+  /// Chuẩn hóa và nén ảnh sang JPEG tối ưu dung lượng trước khi upload R2.
+  /// Nếu nền tảng không hỗ trợ nén (ví dụ môi trường test), tự động fallback về ảnh gốc.
+  Future<({Uint8List bytes, String extension, String contentType})>
+  _prepareImagePayload(XFile pickedFile) async {
+    final originalBytes = await pickedFile.readAsBytes();
+    final rawExt = pickedFile.name.contains('.')
+        ? pickedFile.name.split('.').last.toLowerCase()
+        : 'jpg';
+    final originalContentType = rawExt == 'png'
+        ? 'image/png'
+        : rawExt == 'webp'
+        ? 'image/webp'
+        : 'image/jpeg';
+
+    if (originalBytes.isEmpty) {
+      return (
+        bytes: originalBytes,
+        extension: rawExt,
+        contentType: originalContentType,
+      );
+    }
+
+    try {
+      final compressed = await _compressor(originalBytes);
+      final shouldUseCompressed =
+          compressed.isNotEmpty &&
+          (rawExt != 'jpg' && rawExt != 'jpeg' ||
+              compressed.length < originalBytes.length);
+      if (shouldUseCompressed) {
+        return (bytes: compressed, extension: 'jpg', contentType: 'image/jpeg');
+      }
+    } catch (_) {
+      // Fallback an toàn về dữ liệu gốc nếu plugin nén chưa sẵn sàng
+    }
+
+    return (
+      bytes: originalBytes,
+      extension: rawExt,
+      contentType: originalContentType,
+    );
+  }
+
+  Future<UploadResultModel> _uploadPreparedXFile(
+    XFile pickedFile, {
+    required String folder,
+    required String filePrefix,
+    bool isPublic = false,
+    Map<String, dynamic>? metadata,
+  }) async {
+    final prepared = await _prepareImagePayload(pickedFile);
+    final timestamp = DateTime.now().millisecondsSinceEpoch;
+    final fileName = '${filePrefix}_$timestamp.${prepared.extension}';
+
+    return await storageRepository.uploadImageFile(
+      bytes: prepared.bytes,
+      folder: folder,
+      fileName: fileName,
+      contentType: prepared.contentType,
+      isPublic: isPublic,
+      metadata: metadata,
+    );
+  }
 
   /// Hiển thị Bottom Sheet cho người dùng chọn giữa Chụp ảnh (Camera) hoặc Thư viện (Gallery)
   Future<ImageSource?> showSourceSelector(
@@ -168,23 +254,10 @@ class ImageUploadService {
     Map<String, dynamic>? metadata,
   }) async {
     try {
-      final bytes = await pickedFile.readAsBytes();
-      final extension = pickedFile.name.contains('.')
-          ? pickedFile.name.split('.').last.toLowerCase()
-          : 'jpg';
-      final contentType = extension == 'png'
-          ? 'image/png'
-          : extension == 'webp'
-          ? 'image/webp'
-          : 'image/jpeg';
-      final timestamp = DateTime.now().millisecondsSinceEpoch;
-      final fileName = '${filePrefix}_$timestamp.$extension';
-
-      return await storageRepository.uploadImageFile(
-        bytes: bytes,
+      return await _uploadPreparedXFile(
+        pickedFile,
         folder: folder,
-        fileName: fileName,
-        contentType: contentType,
+        filePrefix: filePrefix,
         isPublic: isPublic,
         metadata: metadata,
       );
@@ -223,26 +296,11 @@ class ImageUploadService {
 
       if (pickedFile == null) return null;
 
-      final bytes = await pickedFile.readAsBytes();
-      final extension = pickedFile.name.contains('.')
-          ? pickedFile.name.split('.').last.toLowerCase()
-          : 'jpg';
-
-      final contentType = extension == 'png'
-          ? 'image/png'
-          : extension == 'webp'
-          ? 'image/webp'
-          : 'image/jpeg';
-
-      final timestamp = DateTime.now().millisecondsSinceEpoch;
-      final fileName = '${filePrefix}_$timestamp.$extension';
-
-      // 2. Chạy quy trình Upload qua StorageRepository
-      return await storageRepository.uploadImageFile(
-        bytes: bytes,
+      // 2. Nén chuẩn hóa sang JPEG & tải lên qua StorageRepository
+      return await _uploadPreparedXFile(
+        pickedFile,
         folder: folder,
-        fileName: fileName,
-        contentType: contentType,
+        filePrefix: filePrefix,
         isPublic: isPublic,
         metadata: metadata,
       );

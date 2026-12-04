@@ -7,6 +7,7 @@ import '../../models/session_model.dart';
 import '../../routes/app_router.dart';
 import '../../service_locator.dart';
 import '../../services/biometric_auth_service.dart';
+import '../../services/session_storage_service.dart';
 import '../../services/cache_service.dart';
 import '../../widgets/widget.dart';
 
@@ -113,6 +114,50 @@ class _AppSettingsScreenState extends State<AppSettingsScreen> {
 
   Future<void> _handleToggleBiometric(bool val) async {
     if (val) {
+      if (sl.isRegistered<SessionStorageService>()) {
+        final existing = await sl<SessionStorageService>()
+            .getBiometricBinding();
+        final currentEmail = _authController.currentUser?.email
+            .trim()
+            .toLowerCase();
+        if (!mounted) return;
+        if (existing != null &&
+            currentEmail != null &&
+            existing.identifier.toLowerCase() != currentEmail) {
+          final confirmed = await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16.0),
+              ),
+              title: const Text(
+                'Thay thế liên kết vân tay?',
+                style: TextStyle(fontSize: 17.0, fontWeight: FontWeight.bold),
+              ),
+              content: Text(
+                'Thiết bị này đang liên kết vân tay với tài khoản ${existing.fullName ?? existing.identifier}.\n\nNếu tiếp tục, liên kết vân tay cũ sẽ bị thay thế bằng tài khoản hiện tại (${_authController.currentUser?.email}).',
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  color: AppColors.textSecondary,
+                  height: 1.4,
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('Hủy'),
+                ),
+                ElevatedButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: const Text('Thay thế liên kết'),
+                ),
+              ],
+            ),
+          );
+          if (confirmed != true || !mounted) return;
+        }
+      }
+
       final bioResult = await sl<BiometricAuthService>()
           .authenticateFingerprint(
             reason:

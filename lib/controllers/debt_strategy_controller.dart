@@ -350,4 +350,19 @@ class DebtStrategyController extends ChangeNotifier {
       }
     }
   }
+
+  /// Đặt lại toàn bộ trạng thái khi đăng xuất
+  void clear() {
+    _isLoading = false;
+    _isApplying = false;
+    _errorMessage = null;
+    _exceptionCode = null;
+    _allLoans = [];
+    _validLoans.clear();
+    _invalidLoans.clear();
+    _activeAppliedStrategy = null;
+    _snowballPlan = null;
+    _avalanchePlan = null;
+    notifyListeners();
+  }
 }

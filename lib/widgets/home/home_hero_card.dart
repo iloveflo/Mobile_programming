@@ -162,23 +162,39 @@ class HomeHeroCard extends StatelessWidget {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(
-                      Icons.shield_rounded,
-                      size: 13.0,
-                      color: user?.cicScore != null
-                          ? const Color(0xFF4ADE80)
-                          : const Color(0xFFFBBF24),
-                    ),
-                    const SizedBox(width: 4.0),
-                    Text(
-                      user?.cicScore != null
-                          ? '${user!.cicScore} • Rất tốt'
-                          : 'Chưa có CIC',
-                      style: const TextStyle(
-                        fontSize: 11.0,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.white,
-                      ),
+                    Builder(
+                      builder: (_) {
+                        final cicScore = user?.cicScore;
+                        final Color badgeColor = cicScore == null
+                            ? const Color(0xFFFBBF24)
+                            : (cicScore >= 680
+                                  ? const Color(0xFF4ADE80)
+                                  : (cicScore >= 580
+                                        ? const Color(0xFFFBBF24)
+                                        : const Color(0xFFF87171)));
+                        final String badgeText = cicScore == null
+                            ? 'Chưa có CIC'
+                            : '$cicScore • ${cicScore >= 750 ? 'Xuất sắc' : (cicScore >= 680 ? 'Rất tốt' : (cicScore >= 580 ? 'Khá' : (cicScore >= 450 ? 'Trung bình' : 'Cần cải thiện')))}';
+                        return Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.shield_rounded,
+                              size: 13.0,
+                              color: badgeColor,
+                            ),
+                            const SizedBox(width: 4.0),
+                            Text(
+                              badgeText,
+                              style: const TextStyle(
+                                fontSize: 11.0,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ],
+                        );
+                      },
                     ),
                   ],
                 ),

@@ -348,9 +348,11 @@ class CccdScannerService {
     // 2. Đối chiếu ngày sinh (YYMMDD)
     if (back.birthYyMmDd != null && front.dateOfBirth.length == 10) {
       final parts = front.dateOfBirth.split('-'); // YYYY-MM-DD
-      final frontYyMmDd = '${parts[0].substring(2)}${parts[1]}${parts[2]}';
-      if (back.birthYyMmDd != frontYyMmDd) {
-        return 'Ngày sinh trên mặt trước (${front.dateOfBirthDisplay}) không khớp với mặt sau CCCD.';
+      if (parts.length == 3 && parts[0].length >= 4) {
+        final frontYyMmDd = '${parts[0].substring(2)}${parts[1]}${parts[2]}';
+        if (back.birthYyMmDd != frontYyMmDd) {
+          return 'Ngày sinh trên mặt trước (${front.dateOfBirthDisplay}) không khớp với mặt sau CCCD.';
+        }
       }
     }
 

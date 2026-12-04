@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:local_auth/error_codes.dart' as auth_error;
 import 'package:local_auth/local_auth.dart';
@@ -55,12 +57,75 @@ class LocalAuthBiometricDriver implements BiometricAuthDriver {
   }
 }
 
+/// Giao diện trừu tượng hóa cặp khóa ECDSA trong Android Keystore để dễ kiểm thử
+abstract class BiometricKeyStoreDriver {
+  Future<String?> generatePublicKey();
+  Future<String?> signChallenge(String challenge);
+  Future<void> deleteKeyPair();
+}
+
+class MethodChannelBiometricKeyStoreDriver implements BiometricKeyStoreDriver {
+  static const MethodChannel _channel = MethodChannel(
+    'fincredit/secure_storage',
+  );
+
+  @override
+  Future<String?> generatePublicKey() async {
+    if (!Platform.isAndroid) return null;
+    return _channel.invokeMethod<String>('generateBiometricKeyPair');
+  }
+
+  @override
+  Future<String?> signChallenge(String challenge) async {
+    if (!Platform.isAndroid) return null;
+    return _channel.invokeMethod<String>('signBiometricChallenge', {
+      'challenge': challenge,
+    });
+  }
+
+  @override
+  Future<void> deleteKeyPair() async {
+    if (!Platform.isAndroid) return;
+    await _channel.invokeMethod<bool>('deleteBiometricKeyPair');
+  }
+}
+
 /// Dịch vụ xác thực Sinh trắc học (chỉ tập trung vào Vân tay Android)
 class BiometricAuthService {
   final BiometricAuthDriver _driver;
+  final BiometricKeyStoreDriver _keyStoreDriver;
 
-  BiometricAuthService({BiometricAuthDriver? driver})
-    : _driver = driver ?? LocalAuthBiometricDriver();
+  BiometricAuthService({
+    BiometricAuthDriver? driver,
+    BiometricKeyStoreDriver? keyStoreDriver,
+  }) : _driver = driver ?? LocalAuthBiometricDriver(),
+       _keyStoreDriver =
+           keyStoreDriver ?? MethodChannelBiometricKeyStoreDriver();
+
+  /// Tạo cặp khóa ECDSA P-256 trong Android Keystore và trả về Public Key (Base64 SPKI)
+  Future<String?> generateBiometricPublicKey() async {
+    try {
+      return await _keyStoreDriver.generatePublicKey();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Ký challenge từ Backend bằng Private Key trong Android Keystore
+  Future<String?> signBiometricChallenge(String challenge) async {
+    try {
+      return await _keyStoreDriver.signChallenge(challenge);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Xóa cặp khóa ECDSA trong Android Keystore khi tắt hoặc thu hồi vân tay
+  Future<void> deleteBiometricKeyPair() async {
+    try {
+      await _keyStoreDriver.deleteKeyPair();
+    } catch (_) {}
+  }
 
   /// Kiểm tra thiết bị có hỗ trợ cảm biến vân tay và đã đăng ký vân tay chưa
   Future<FingerprintAvailability> checkFingerprintAvailability() async {

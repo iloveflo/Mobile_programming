@@ -175,6 +175,17 @@ class CreditReportController extends ChangeNotifier {
     }
   }
 
+  /// Đặt lại toàn bộ trạng thái khi đăng xuất
+  void clear() {
+    _reports = [];
+    _selectedReport = null;
+    _isLoading = false;
+    _isGenerating = false;
+    _errorMessage = null;
+    _exceptionCode = null;
+    notifyListeners();
+  }
+
   /// Đặt lại chi tiết đang chọn
   void clearSelection() {
     _selectedReport = null;

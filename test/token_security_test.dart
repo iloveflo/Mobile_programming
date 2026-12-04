@@ -308,33 +308,34 @@ void main() {
     });
 
     test(
-      'saveBiometricCredentials never stores raw Base64 plaintext on disk',
+      'saveBiometricBinding never stores password or raw Base64 plaintext on disk',
       () async {
         final storage = SessionStorageService(
           customDirectory: tempDir,
           useKeystoreOverride: false,
         );
-        await storage.saveBiometricCredentials(
+        await storage.saveBiometricBinding(
           identifier: 'user@fincredit.vn',
-          password: 'SuperSecretPassword123!',
+          fullName: 'Nguyễn Văn A',
+          userId: 12,
         );
 
         final rawFile = File(
           '${tempDir.path}/biometric_binding.json',
         ).readAsStringSync();
         expect(rawFile.startsWith('v1:'), isTrue);
-        expect(rawFile.contains('SuperSecretPassword123!'), isFalse);
-        final base64Raw = base64Encode(utf8.encode('SuperSecretPassword123!'));
-        expect(rawFile.contains(base64Raw), isFalse);
+        expect(rawFile.contains('user@fincredit.vn'), isFalse);
+        expect(rawFile.contains('password'), isFalse);
 
         final fresh = SessionStorageService(
           customDirectory: tempDir,
           useKeystoreOverride: false,
         );
-        final creds = await fresh.getBiometricCredentials();
-        expect(creds, isNotNull);
-        expect(creds!.identifier, 'user@fincredit.vn');
-        expect(creds.password, 'SuperSecretPassword123!');
+        final binding = await fresh.getBiometricBinding();
+        expect(binding, isNotNull);
+        expect(binding!.identifier, 'user@fincredit.vn');
+        expect(binding.fullName, 'Nguyễn Văn A');
+        expect(binding.userId, 12);
       },
     );
 
@@ -373,9 +374,10 @@ void main() {
           ),
           identifier: 'ks@fincredit.vn',
         );
-        await s1.saveBiometricCredentials(
+        await s1.saveBiometricBinding(
           identifier: 'ks@fincredit.vn',
-          password: 'KsPassword!99',
+          fullName: 'Keystore User',
+          userId: 9,
         );
 
         expect(
@@ -398,12 +400,13 @@ void main() {
         await s2.preload();
         expect(s2.getSavedTokenSync()?.accessToken, 'ks_jwt_1');
         expect(s2.getSavedTokenSync()?.refreshToken, 'ks_ref_1');
-        expect(s2.getBiometricCredentialsSync()?.password, 'KsPassword!99');
+        expect(s2.getBiometricBindingSync()?.identifier, 'ks@fincredit.vn');
+        expect(s2.getBiometricBindingSync()?.fullName, 'Keystore User');
       },
     );
   });
 
-  group('3. Biometric Credentials & Android Keystore MethodChannel', () {
+  group('3. Biometric Binding & Android Keystore MethodChannel', () {
     late Directory tempDir;
 
     setUp(() {
@@ -418,33 +421,34 @@ void main() {
     });
 
     test(
-      'saveBiometricCredentials never stores raw Base64 plaintext on disk',
+      'saveBiometricBinding never stores raw Base64 plaintext or password on disk',
       () async {
         final storage = SessionStorageService(
           customDirectory: tempDir,
           useKeystoreOverride: false,
         );
-        await storage.saveBiometricCredentials(
+        await storage.saveBiometricBinding(
           identifier: 'user@fincredit.vn',
-          password: 'SuperSecretPassword123!',
+          fullName: 'Bio User',
+          userId: 7,
         );
 
         final rawFile = File(
           '${tempDir.path}/biometric_binding.json',
         ).readAsStringSync();
         expect(rawFile.startsWith('v1:'), isTrue);
-        expect(rawFile.contains('SuperSecretPassword123!'), isFalse);
-        final base64Raw = base64Encode(utf8.encode('SuperSecretPassword123!'));
+        expect(rawFile.contains('user@fincredit.vn'), isFalse);
+        final base64Raw = base64Encode(utf8.encode('user@fincredit.vn'));
         expect(rawFile.contains(base64Raw), isFalse);
 
         final fresh = SessionStorageService(
           customDirectory: tempDir,
           useKeystoreOverride: false,
         );
-        final creds = await fresh.getBiometricCredentials();
-        expect(creds, isNotNull);
-        expect(creds!.identifier, 'user@fincredit.vn');
-        expect(creds.password, 'SuperSecretPassword123!');
+        final binding = await fresh.getBiometricBinding();
+        expect(binding, isNotNull);
+        expect(binding!.identifier, 'user@fincredit.vn');
+        expect(binding.userId, 7);
       },
     );
 
@@ -483,9 +487,10 @@ void main() {
           ),
           identifier: 'ks@fincredit.vn',
         );
-        await s1.saveBiometricCredentials(
+        await s1.saveBiometricBinding(
           identifier: 'ks@fincredit.vn',
-          password: 'KsPassword!99',
+          fullName: 'Keystore User',
+          userId: 9,
         );
 
         expect(
@@ -508,7 +513,7 @@ void main() {
         await s2.preload();
         expect(s2.getSavedTokenSync()?.accessToken, 'ks_jwt_1');
         expect(s2.getSavedTokenSync()?.refreshToken, 'ks_ref_1');
-        expect(s2.getBiometricCredentialsSync()?.password, 'KsPassword!99');
+        expect(s2.getBiometricBindingSync()?.identifier, 'ks@fincredit.vn');
       },
     );
   });

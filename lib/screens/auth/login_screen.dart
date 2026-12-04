@@ -25,6 +25,7 @@ class _LoginScreenState extends State<LoginScreen> {
   final _passwordController = TextEditingController();
 
   final AuthController _authController = sl<AuthController>();
+  BiometricBinding? _biometricBinding;
 
   @override
   void initState() {
@@ -33,6 +34,8 @@ class _LoginScreenState extends State<LoginScreen> {
     if (savedId != null && savedId.isNotEmpty) {
       _identifierController.text = savedId;
     }
+    _biometricBinding = sl<SessionStorageService>().getBiometricBindingSync();
+    unawaited(_loadBiometricBinding());
     // Nếu đang ở máy chủ dự phòng Render, tự kiểm tra ngầm xem Coolify đã phục hồi chưa để quay về
     if (!AppEnv.useMock &&
         AppEnv.hasFallback &&
@@ -40,6 +43,14 @@ class _LoginScreenState extends State<LoginScreen> {
         sl.isRegistered<ApiClient>()) {
       unawaited(sl<ApiClient>().ensureHealthyEndpoint());
     }
+  }
+
+  Future<void> _loadBiometricBinding() async {
+    final binding = await sl<SessionStorageService>().getBiometricBinding();
+    if (!mounted) return;
+    setState(() {
+      _biometricBinding = binding;
+    });
   }
 
   @override
@@ -209,7 +220,7 @@ class _LoginScreenState extends State<LoginScreen> {
             'email':
                 _authController.pendingEmail ??
                 _identifierController.text.trim(),
-            'phone': _authController.pendingPhone ?? '0912345678',
+            'phone': _authController.pendingPhone ?? '',
             'flow': OtpFlow.register,
           },
         );
@@ -330,12 +341,12 @@ class _LoginScreenState extends State<LoginScreen> {
     final sessionStorage = sl<SessionStorageService>();
     final savedToken = await sessionStorage.getSavedToken();
     final savedUser = await sessionStorage.getSavedUser();
-    final biometricCreds = await sessionStorage.getBiometricCredentials();
+    final biometricBinding = await sessionStorage.getBiometricBinding();
 
     if (!mounted) return;
 
     final hasValidToken = savedToken != null && !savedToken.isExpired;
-    if (!hasValidToken && biometricCreds == null) {
+    if (!hasValidToken && biometricBinding == null) {
       showDialog(
         context: context,
         builder: (ctx) => AlertDialog(
@@ -380,9 +391,10 @@ class _LoginScreenState extends State<LoginScreen> {
 
     // 3. Kích hoạt cảm biến vân tay phần cứng Android (BiometricPrompt)
     final accountLabel =
+        biometricBinding?.fullName ??
+        biometricBinding?.identifier ??
         savedUser?.fullName ??
         savedUser?.email ??
-        biometricCreds?.identifier ??
         'FinCredit';
     final bioResult = await sl<BiometricAuthService>().authenticateFingerprint(
       reason: 'Quét vân tay để đăng nhập tài khoản $accountLabel',
@@ -406,10 +418,8 @@ class _LoginScreenState extends State<LoginScreen> {
       }
     }
 
-    if (biometricCreds != null) {
-      final result = await _authController.login(
-        biometricCreds.identifier,
-        biometricCreds.password,
+    if (biometricBinding != null) {
+      final result = await _authController.loginWithBiometric(
         rememberMe: _authController.rememberMe,
       );
       if (!mounted) return;
@@ -418,11 +428,13 @@ class _LoginScreenState extends State<LoginScreen> {
         return;
       }
       if (result == AuthResultState.invalid) {
-        await sessionStorage.clearBiometricCredentials();
-        if (!mounted) return;
+        setState(() {
+          _biometricBinding = null;
+        });
         AppSnackBar.showError(
           context,
-          'Thông tin đăng nhập đã thay đổi. Vui lòng đăng nhập lại bằng mật khẩu.',
+          _authController.errorMessage ??
+              'Liên kết sinh trắc học đã hết hiệu lực. Vui lòng đăng nhập lại bằng mật khẩu.',
         );
         return;
       }
@@ -699,6 +711,18 @@ class _LoginScreenState extends State<LoginScreen> {
                         ),
                       ),
                     ),
+                    if (_authController.biometricEnabled &&
+                        _biometricBinding != null) ...[
+                      const SizedBox(height: 8.0),
+                      Text(
+                        'Tài khoản liên kết: ${_biometricBinding!.fullName ?? _biometricBinding!.identifier}',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 24.0),
 
                     // Chân trang: Đăng ký tài khoản mới

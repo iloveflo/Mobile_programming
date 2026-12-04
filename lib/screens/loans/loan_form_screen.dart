@@ -5,7 +5,6 @@ import '../../controllers/auth_controller.dart';
 import '../../controllers/loan_controller.dart';
 import '../../models/collateral_model.dart';
 import '../../models/loan_model.dart';
-import '../../routes/app_router.dart';
 import '../../service_locator.dart';
 import '../../services/image_upload_service.dart';
 import '../../widgets/widget.dart';
@@ -36,7 +35,9 @@ class _LoanFormScreenState extends State<LoanFormScreen> {
 
   String _selectedBank = 'Techcombank';
   String _selectedLoanType = 'MORTGAGE';
-  CollateralModel? _selectedExistingCollateral;
+  List<CollateralModel> _selectedCollaterals = [];
+  Set<int> _initialLinkedCollateralIds = {};
+  double _initialLinkedTotalMaxCapacity = 0.0;
   InterestMethod _selectedMethod = InterestMethod.reducingBalance;
   DateTime _startDate = DateTime.now();
   int _tenorMonths = 24;
@@ -53,13 +54,34 @@ class _LoanFormScreenState extends State<LoanFormScreen> {
 
   List<CollateralModel> get _availableCollaterals {
     final list = _loanController.collaterals
-        .where((c) => c.hasLegalDocument)
+        .where(
+          (c) =>
+              c.hasLegalDocument &&
+              _effectiveRemainingCapacityForAsset(c) >= 1.0,
+        )
         .toList();
-    final selected = _selectedExistingCollateral;
-    if (selected != null && !list.any((c) => c.id == selected.id)) {
-      list.insert(0, selected);
+    for (final selected in _selectedCollaterals) {
+      if (!list.any((c) => c.id == selected.id)) {
+        list.insert(0, selected);
+      }
     }
     return list;
+  }
+
+  void _openCollateralDocument(CollateralModel asset) {
+    if (!asset.hasLegalDocument) return;
+    AppDocumentViewerModal.show(
+      context,
+      title: 'Hồ sơ pháp lý: ${asset.name}',
+      fileKey: asset.legalDocumentUrl!,
+      documentType: 'Giấy chứng nhận tài sản bảo đảm',
+      ocrDetails: {
+        'asset_name': asset.name,
+        'loai_tai_san': asset.typeDisplay,
+        'valuation_amount': asset.value,
+        'ngay_dinh_gia': asset.valuationDateFormatted,
+      },
+    );
   }
 
   String _formatCurrency(num amount) {
@@ -91,6 +113,9 @@ class _LoanFormScreenState extends State<LoanFormScreen> {
   final List<int> _quickTenors = [12, 24, 36, 60, 120, 240];
   String? _collateralHintFromOcr;
   String? _prefilledContractFileKey;
+  String? _prefilledContractNumber;
+  String? _prefilledContractFileHash;
+  String? _prefilledMatchedCollateralId;
   String? _prefilledLocalContractImagePath;
 
   bool get _requiresCollateral =>
@@ -238,6 +263,20 @@ class _LoanFormScreenState extends State<LoanFormScreen> {
       if (fileKey != null && fileKey.isNotEmpty) {
         _prefilledContractFileKey = fileKey;
       }
+      final contractNo = prefilled['contract_number']?.toString().trim();
+      if (contractNo != null && contractNo.isNotEmpty) {
+        _prefilledContractNumber = contractNo;
+      }
+      final fileHash = prefilled['file_hash']?.toString().trim();
+      if (fileHash != null && fileHash.isNotEmpty) {
+        _prefilledContractFileHash = fileHash;
+      }
+      final matchedColId = prefilled['matched_collateral_id']
+          ?.toString()
+          .trim();
+      if (matchedColId != null && matchedColId.isNotEmpty) {
+        _prefilledMatchedCollateralId = matchedColId;
+      }
       final localPath = prefilled['local_contract_image_path']
           ?.toString()
           .trim();
@@ -303,7 +342,7 @@ class _LoanFormScreenState extends State<LoanFormScreen> {
         _connectionErrorMessage = null;
       });
     }
-    CollateralModel? linkedToLoan;
+    final List<CollateralModel> initialLinked = [];
     if (_isEdit && _loanIdToEdit != null) {
       await _loanController.fetchCollaterals(_loanIdToEdit);
       if (!mounted) return;
@@ -314,11 +353,9 @@ class _LoanFormScreenState extends State<LoanFormScreen> {
         });
         return;
       }
-      if (_loanController.collaterals.isNotEmpty) {
-        linkedToLoan = _loanController.collaterals.first;
-      }
+      initialLinked.addAll(_loanController.collaterals);
     }
-    await _loanController.fetchCollaterals();
+    await _loanController.fetchCollaterals(null, true);
     if (!mounted) return;
     if (_loanController.errorMessage != null) {
       setState(() {
@@ -328,38 +365,48 @@ class _LoanFormScreenState extends State<LoanFormScreen> {
       return;
     }
 
-    final collaterals = _availableCollaterals;
-    CollateralModel? matched = linkedToLoan;
-    if (matched != null) {
-      for (final c in collaterals) {
-        if (c.id == matched!.id) {
-          matched = c;
-          break;
-        }
+    final collaterals = _loanController.collaterals
+        .where((c) => c.hasLegalDocument)
+        .toList();
+    final List<CollateralModel> matchedList = [];
+    if (initialLinked.isNotEmpty) {
+      for (final linked in initialLinked) {
+        final found = collaterals.where((c) => c.id == linked.id).firstOrNull;
+        matchedList.add(found ?? linked);
       }
-    } else if (_selectedExistingCollateral == null && collaterals.isNotEmpty) {
+      _initialLinkedCollateralIds = matchedList.map((c) => c.id).toSet();
+      _initialLinkedTotalMaxCapacity = matchedList.fold<double>(
+        0.0,
+        (sum, c) => sum + (c.value * c.effectiveMaxLtv),
+      );
+    } else if (_selectedCollaterals.isEmpty && collaterals.isNotEmpty) {
+      final selectableCollaterals = collaterals
+          .where((c) => _effectiveRemainingCapacityForAsset(c) >= 1.0)
+          .toList();
+      if (_prefilledMatchedCollateralId != null) {
+        final found = selectableCollaterals
+            .where((c) => c.id.toString() == _prefilledMatchedCollateralId)
+            .firstOrNull;
+        if (found != null) matchedList.add(found);
+      }
       final initialName = _collateralNameController.text.trim();
-      if (initialName.isNotEmpty) {
+      if (matchedList.isEmpty && initialName.isNotEmpty) {
         final lowerHint = initialName.toLowerCase();
-        for (final c in collaterals) {
+        for (final c in selectableCollaterals) {
           final lowerName = c.name.toLowerCase();
           if (lowerName == lowerHint ||
               lowerName.contains(lowerHint) ||
               lowerHint.contains(lowerName)) {
-            matched = c;
+            matchedList.add(c);
             break;
           }
         }
       }
     }
-    if (matched != null) {
-      final selectedMatched = matched;
+    if (matchedList.isNotEmpty) {
       setState(() {
-        _selectedExistingCollateral = selectedMatched;
-        _collateralNameController.text = selectedMatched.name;
-        _collateralValController.text = selectedMatched.value
-            .round()
-            .toString();
+        _selectedCollaterals = matchedList;
+        _syncCollateralControllersFromSelection();
       });
     }
   }
@@ -438,13 +485,27 @@ class _LoanFormScreenState extends State<LoanFormScreen> {
           final hint = prefilled['collateral_hint']?.toString().trim();
           if (hint != null && hint.isNotEmpty) {
             _collateralHintFromOcr = hint;
-            if (_selectedExistingCollateral == null) {
+            if (_selectedCollaterals.isEmpty) {
               _collateralNameController.text = hint;
             }
           }
           final fileKey = prefilled['contract_file_key']?.toString().trim();
           if (fileKey != null && fileKey.isNotEmpty) {
             _prefilledContractFileKey = fileKey;
+          }
+          final contractNo = prefilled['contract_number']?.toString().trim();
+          if (contractNo != null && contractNo.isNotEmpty) {
+            _prefilledContractNumber = contractNo;
+          }
+          final fileHash = prefilled['file_hash']?.toString().trim();
+          if (fileHash != null && fileHash.isNotEmpty) {
+            _prefilledContractFileHash = fileHash;
+          }
+          final matchedColId = prefilled['matched_collateral_id']
+              ?.toString()
+              .trim();
+          if (matchedColId != null && matchedColId.isNotEmpty) {
+            _prefilledMatchedCollateralId = matchedColId;
           }
         });
       }
@@ -492,21 +553,97 @@ class _LoanFormScreenState extends State<LoanFormScreen> {
     return '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
   }
 
-  double get _currentLtvRatio {
-    if (_currentCollateralVal <= 0) return 0.0;
-    final existingSecured = _isEdit
-        ? 0.0
-        : (_selectedExistingCollateral?.totalSecuredDebt ?? 0.0);
-    return ((_currentPrincipal + existingSecured) / _currentCollateralVal) *
-        100.0;
+  void _syncCollateralControllersFromSelection() {
+    if (_selectedCollaterals.isEmpty) {
+      _collateralNameController.text = _collateralHintFromOcr ?? '';
+      _collateralValController.text = '';
+      return;
+    }
+    _collateralNameController.text = _selectedCollaterals
+        .map((c) => c.name)
+        .join(', ');
+    final totalVal = _selectedCollaterals.fold<double>(
+      0.0,
+      (sum, c) => sum + c.value,
+    );
+    _collateralValController.text = totalVal.round().toString();
   }
 
-  double get _currentMaxLtvPercent =>
-      (_selectedExistingCollateral?.effectiveMaxLtv ??
-          CollateralModel.maxLtvForType(
-            _selectedLoanType == 'CAR' ? 'VEHICLE' : 'REAL_ESTATE',
-          )) *
-      100.0;
+  double _effectiveRemainingCapacityForAsset(CollateralModel c) {
+    if (!_isEdit ||
+        _editingLoan == null ||
+        !_initialLinkedCollateralIds.contains(c.id)) {
+      return c.effectiveRemainingCapacity;
+    }
+    final maxCap = c.value * c.effectiveMaxLtv;
+    if (c.linkedLoanIds.length <= 1) {
+      return maxCap;
+    }
+    final loanDebt = _editingLoan!.outstandingAmount;
+    final estimatedShare = _initialLinkedTotalMaxCapacity > 0
+        ? loanDebt * (maxCap / _initialLinkedTotalMaxCapacity)
+        : (loanDebt / _initialLinkedCollateralIds.length);
+    return (c.effectiveRemainingCapacity + estimatedShare).clamp(0.0, maxCap);
+  }
+
+  bool get _hasEnoughCollateralCapacity =>
+      !_hasPayments &&
+      _currentPrincipal > 0 &&
+      _selectedCollaterals.isNotEmpty &&
+      _totalSelectedRemainingCapacity >= _currentPrincipal;
+
+  void _toggleCollateralSelection(CollateralModel asset) {
+    final isCurrentlySelected = _selectedCollaterals.any(
+      (c) => c.id == asset.id,
+    );
+    if (!isCurrentlySelected && _hasEnoughCollateralCapacity) {
+      AppSnackBar.showInfo(
+        context,
+        'Tài sản đã chọn đã đủ hạn mức bảo đảm cho khoản vay này.',
+      );
+      return;
+    }
+    setState(() {
+      final idx = _selectedCollaterals.indexWhere((c) => c.id == asset.id);
+      if (idx >= 0) {
+        _selectedCollaterals.removeAt(idx);
+      } else {
+        _selectedCollaterals.add(asset);
+      }
+      _syncCollateralControllersFromSelection();
+    });
+  }
+
+  double get _totalSelectedMaxCapacity => _selectedCollaterals.fold<double>(
+    0.0,
+    (sum, c) => sum + (c.value * c.effectiveMaxLtv),
+  );
+
+  double get _totalSelectedRemainingCapacity =>
+      _selectedCollaterals.fold<double>(
+        0.0,
+        (sum, c) => sum + _effectiveRemainingCapacityForAsset(c),
+      );
+
+  double get _currentLtvRatio {
+    if (_currentCollateralVal <= 0) return 0.0;
+    final otherSecured = _selectedCollaterals.fold<double>(0.0, (sum, c) {
+      final maxCap = c.value * c.effectiveMaxLtv;
+      final avail = _effectiveRemainingCapacityForAsset(c);
+      return sum + (maxCap - avail).clamp(0.0, c.value);
+    });
+    return ((_currentPrincipal + otherSecured) / _currentCollateralVal) * 100.0;
+  }
+
+  double get _currentMaxLtvPercent {
+    if (_selectedCollaterals.isNotEmpty && _currentCollateralVal > 0) {
+      return (_totalSelectedMaxCapacity / _currentCollateralVal) * 100.0;
+    }
+    return CollateralModel.maxLtvForType(
+          _selectedLoanType == 'CAR' ? 'VEHICLE' : 'REAL_ESTATE',
+        ) *
+        100.0;
+  }
 
   void _updateBenchmarkRate() {
     if (_isEdit) return; // Không tự đè khi đang sửa hợp đồng cũ
@@ -551,6 +688,7 @@ class _LoanFormScreenState extends State<LoanFormScreen> {
       },
     );
 
+    if (!mounted) return;
     if (picked != null) {
       setState(() {
         _startDate = picked;
@@ -566,9 +704,10 @@ class _LoanFormScreenState extends State<LoanFormScreen> {
       loanController: _loanController,
       onCollateralAdded: (created) {
         setState(() {
-          _selectedExistingCollateral = created;
-          _collateralNameController.text = created.name;
-          _collateralValController.text = created.value.round().toString();
+          if (!_selectedCollaterals.any((c) => c.id == created.id)) {
+            _selectedCollaterals.add(created);
+          }
+          _syncCollateralControllersFromSelection();
         });
       },
     );
@@ -599,12 +738,12 @@ class _LoanFormScreenState extends State<LoanFormScreen> {
       return;
     }
 
-    // Quy tắc thế chấp: Bắt buộc chọn tài sản bảo đảm từ danh mục tài sản hiện có của người dùng
+    // Quy tắc thế chấp: Bắt buộc chọn ít nhất 1 tài sản bảo đảm từ danh mục tài sản hiện có
     if (_requiresCollateral) {
-      if (_selectedExistingCollateral == null) {
+      if (_selectedCollaterals.isEmpty) {
         AppSnackBar.showError(
           context,
-          'Vui lòng chọn một tài sản thế chấp từ danh mục tài sản hiện có của bạn.',
+          'Vui lòng chọn ít nhất một tài sản thế chấp từ danh mục tài sản hiện có của bạn.',
         );
         return;
       }
@@ -767,20 +906,39 @@ class _LoanFormScreenState extends State<LoanFormScreen> {
         _prefilledContractFileKey!.isNotEmpty) {
       payload['contract_file_key'] = _prefilledContractFileKey;
     }
+    if (!_isEdit &&
+        _prefilledContractNumber != null &&
+        _prefilledContractNumber!.isNotEmpty) {
+      payload['contract_number'] = _prefilledContractNumber;
+    }
+    if (!_isEdit &&
+        _prefilledContractFileHash != null &&
+        _prefilledContractFileHash!.isNotEmpty) {
+      payload['contract_file_hash'] = _prefilledContractFileHash;
+    }
 
-    if (_requiresCollateral && _selectedExistingCollateral != null) {
-      final maxLtvPct = _currentMaxLtvPercent;
-      if (!_isEdit && _currentLtvRatio > maxLtvPct) {
+    if (_requiresCollateral && _selectedCollaterals.isNotEmpty) {
+      if (!_hasPayments &&
+          _currentPrincipal > _totalSelectedRemainingCapacity + 1) {
         AppSnackBar.showError(
           context,
-          'Tổng dư nợ bảo đảm (${_currentLtvRatio.toStringAsFixed(1)}%) vượt trần LTV tối đa ${maxLtvPct.round()}% cho loại tài sản này (Điều 296 BLDS 2015).',
+          'Số tiền vay (${_formatCurrency(_currentPrincipal)}) vượt tổng hạn mức bảo đảm khả dụng còn lại (${_formatCurrency(_totalSelectedRemainingCapacity)}). Hãy chọn thêm tài sản hoặc giảm số tiền vay.',
         );
         return;
       }
-      payload['collateral_id'] = _selectedExistingCollateral!.id;
-      payload['collateral_name'] = _selectedExistingCollateral!.name;
-      payload['collateral_type'] = _selectedExistingCollateral!.type;
-      payload['collateral_value'] = _selectedExistingCollateral!.value;
+      final ids = _selectedCollaterals.map((c) => c.id).toList();
+      payload['collateral_ids'] = ids;
+      if (ids.length == 1) {
+        payload['collateral_id'] = ids.first;
+      }
+      payload['collateral_name'] = _selectedCollaterals
+          .map((c) => c.name)
+          .join(', ');
+      payload['collateral_type'] = _selectedCollaterals.first.type;
+      payload['collateral_value'] = _selectedCollaterals.fold<double>(
+        0.0,
+        (sum, c) => sum + c.value,
+      );
     }
 
     if (_isSubmitting) return;
@@ -795,8 +953,10 @@ class _LoanFormScreenState extends State<LoanFormScreen> {
       }
 
       if (mounted && success) {
-        // Chỉ tải ảnh hợp đồng OCR lên R2 sau khi đã tạo khoản vay thành công
+        // Chỉ tải ảnh hợp đồng OCR lên R2 sau khi đã tạo khoản vay thành công (nếu chưa có fileKey trên R2)
         if (!_isEdit &&
+            (_prefilledContractFileKey == null ||
+                _prefilledContractFileKey!.isEmpty) &&
             _prefilledLocalContractImagePath != null &&
             _loanController.loans.isNotEmpty &&
             sl.isRegistered<ImageUploadService>()) {
@@ -1460,14 +1620,10 @@ class _LoanFormScreenState extends State<LoanFormScreen> {
                             final collaterals = _availableCollaterals;
                             final isCollateralEmpty = collaterals.isEmpty;
 
-                            // Đảm bảo id đang chọn còn tồn tại trong danh mục thực tế
-                            final int? selectedId =
-                                collaterals.any(
-                                  (c) =>
-                                      c.id == _selectedExistingCollateral?.id,
-                                )
-                                ? _selectedExistingCollateral?.id
-                                : null;
+                            // Đồng bộ lại các tài sản đã chọn với danh mục thực tế
+                            final selectedIds = _selectedCollaterals
+                                .map((c) => c.id)
+                                .toSet();
 
                             return Container(
                               padding: const EdgeInsets.all(14.0),
@@ -1584,19 +1740,27 @@ class _LoanFormScreenState extends State<LoanFormScreen> {
                                             ),
                                           ),
                                           const SizedBox(height: 10.0),
-                                          const Text(
-                                            'Chưa có tài sản bảo đảm trong danh mục',
-                                            style: TextStyle(
+                                          Text(
+                                            _loanController.collaterals.any(
+                                                  (c) => c.hasLegalDocument,
+                                                )
+                                                ? 'Không còn tài sản bảo đảm khả dụng'
+                                                : 'Chưa có tài sản bảo đảm trong danh mục',
+                                            style: const TextStyle(
                                               fontSize: 13.5,
                                               fontWeight: FontWeight.bold,
                                               color: AppColors.textPrimary,
                                             ),
                                           ),
                                           const SizedBox(height: 4.0),
-                                          const Text(
-                                            'Khoản vay thế chấp yêu cầu phải có tài sản bảo đảm đã được định giá. Hãy đăng ký tài sản của bạn để tiếp tục.',
+                                          Text(
+                                            _loanController.collaterals.any(
+                                                  (c) => c.hasLegalDocument,
+                                                )
+                                                ? 'Tất cả tài sản đã định giá trong danh mục của bạn đã được thế chấp hết hạn mức. Hãy đăng ký thêm tài sản mới để tiếp tục.'
+                                                : 'Khoản vay thế chấp yêu cầu phải có tài sản bảo đảm đã được định giá. Hãy đăng ký tài sản của bạn để tiếp tục.',
                                             textAlign: TextAlign.center,
-                                            style: TextStyle(
+                                            style: const TextStyle(
                                               fontSize: 11.5,
                                               color: AppColors.textSecondary,
                                               height: 1.35,
@@ -1634,8 +1798,7 @@ class _LoanFormScreenState extends State<LoanFormScreen> {
                                     ),
                                   ] else ...[
                                     if (_collateralHintFromOcr != null &&
-                                        _selectedExistingCollateral ==
-                                            null) ...[
+                                        _selectedCollaterals.isEmpty) ...[
                                       Container(
                                         width: double.infinity,
                                         margin: const EdgeInsets.only(
@@ -1676,149 +1839,279 @@ class _LoanFormScreenState extends State<LoanFormScreen> {
                                         ),
                                       ),
                                     ],
-                                    DropdownButtonFormField<int>(
-                                      isExpanded: true,
-                                      initialValue: selectedId,
-                                      decoration: InputDecoration(
-                                        labelText: 'Chọn tài sản thế chấp *',
-                                        hintText:
-                                            '-- Chọn từ tài sản hiện có --',
-                                        filled: true,
-                                        fillColor: AppColors.surface,
-                                        contentPadding:
-                                            const EdgeInsets.symmetric(
-                                              horizontal: 14.0,
-                                              vertical: 12.0,
-                                            ),
-                                        border: OutlineInputBorder(
-                                          borderRadius: BorderRadius.circular(
-                                            12.0,
-                                          ),
-                                          borderSide: const BorderSide(
-                                            color: AppColors.border,
-                                          ),
-                                        ),
-                                        enabledBorder: OutlineInputBorder(
-                                          borderRadius: BorderRadius.circular(
-                                            12.0,
-                                          ),
-                                          borderSide: const BorderSide(
-                                            color: AppColors.border,
-                                          ),
-                                        ),
-                                        prefixIcon: const Icon(
-                                          Icons.real_estate_agent_outlined,
-                                          color: AppColors.primary,
-                                          size: 20.0,
-                                        ),
+                                    const Text(
+                                      'Chọn một hoặc nhiều tài sản thế chấp *',
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: AppColors.textPrimary,
                                       ),
-                                      selectedItemBuilder: (context) {
-                                        return collaterals.map((c) {
-                                          return Align(
-                                            alignment: Alignment.centerLeft,
-                                            child: Text(
-                                              c.name,
-                                              style: const TextStyle(
-                                                fontSize: 13.5,
-                                                fontWeight: FontWeight.w600,
-                                                color: AppColors.textPrimary,
-                                              ),
-                                              overflow: TextOverflow.ellipsis,
-                                              maxLines: 1,
-                                            ),
-                                          );
-                                        }).toList();
-                                      },
-                                      items: collaterals.map((c) {
-                                        return DropdownMenuItem<int>(
-                                          value: c.id,
-                                          child: Text(
-                                            '${c.name} (${_formatCurrency(c.value)})',
-                                            style: const TextStyle(
-                                              fontSize: 13.0,
-                                              fontWeight: FontWeight.w600,
-                                            ),
-                                            overflow: TextOverflow.ellipsis,
-                                            maxLines: 1,
-                                          ),
-                                        );
-                                      }).toList(),
-                                      onChanged: _hasPayments
-                                          ? null
-                                          : (val) {
-                                              if (val != null) {
-                                                final matched = collaterals
-                                                    .firstWhere(
-                                                      (c) => c.id == val,
-                                                    );
-                                                setState(() {
-                                                  _selectedExistingCollateral =
-                                                      matched;
-                                                  _collateralNameController
-                                                          .text =
-                                                      matched.name;
-                                                  _collateralValController
-                                                      .text = matched.value
-                                                      .round()
-                                                      .toString();
-                                                });
-                                              }
-                                            },
-                                      validator: (val) {
+                                    ),
+                                    const SizedBox(height: 8.0),
+                                    FormField<List<CollateralModel>>(
+                                      initialValue: _selectedCollaterals,
+                                      validator: (_) {
                                         if (_hasPayments) return null;
                                         if (_requiresCollateral &&
-                                            _selectedExistingCollateral ==
-                                                null) {
+                                            _selectedCollaterals.isEmpty) {
                                           return 'Vui lòng chọn một tài sản từ danh mục hiện có';
                                         }
                                         return null;
                                       },
+                                      builder: (fieldState) {
+                                        final listContent = Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: collaterals.map((c) {
+                                            final isChecked = selectedIds
+                                                .contains(c.id);
+                                            final isLockedOverPledge =
+                                                !isChecked &&
+                                                _hasEnoughCollateralCapacity;
+                                            final avail =
+                                                _effectiveRemainingCapacityForAsset(
+                                                  c,
+                                                );
+                                            return InkWell(
+                                              onTap: _hasPayments
+                                                  ? null
+                                                  : () {
+                                                      _toggleCollateralSelection(
+                                                        c,
+                                                      );
+                                                      fieldState.didChange(
+                                                        _selectedCollaterals,
+                                                      );
+                                                    },
+                                              borderRadius:
+                                                  BorderRadius.circular(12.0),
+                                              child: Opacity(
+                                                opacity: isLockedOverPledge
+                                                    ? 0.55
+                                                    : 1.0,
+                                                child: Container(
+                                                  margin: const EdgeInsets.only(
+                                                    bottom: 8.0,
+                                                  ),
+                                                  padding:
+                                                      const EdgeInsets.only(
+                                                        left: 10.0,
+                                                        top: 8.0,
+                                                        bottom: 8.0,
+                                                        right: 4.0,
+                                                      ),
+                                                  decoration: BoxDecoration(
+                                                    color: isChecked
+                                                        ? AppColors.primarySoft
+                                                        : AppColors.background,
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                          12.0,
+                                                        ),
+                                                    border: Border.all(
+                                                      color: fieldState.hasError
+                                                          ? AppColors.error
+                                                          : (isChecked
+                                                                ? AppColors
+                                                                      .primary
+                                                                : AppColors
+                                                                      .border),
+                                                      width: isChecked
+                                                          ? 1.5
+                                                          : 1.0,
+                                                    ),
+                                                  ),
+                                                  child: Row(
+                                                    children: [
+                                                      Icon(
+                                                        isChecked
+                                                            ? Icons
+                                                                  .check_box_rounded
+                                                            : (isLockedOverPledge
+                                                                  ? Icons
+                                                                        .block_rounded
+                                                                  : Icons
+                                                                        .check_box_outline_blank_rounded),
+                                                        color: isChecked
+                                                            ? AppColors.primary
+                                                            : AppColors
+                                                                  .textSecondary,
+                                                        size: 20.0,
+                                                      ),
+                                                      const SizedBox(
+                                                        width: 10.0,
+                                                      ),
+                                                      Expanded(
+                                                        child: Column(
+                                                          crossAxisAlignment:
+                                                              CrossAxisAlignment
+                                                                  .start,
+                                                          children: [
+                                                            Text(
+                                                              c.name,
+                                                              maxLines: 1,
+                                                              overflow:
+                                                                  TextOverflow
+                                                                      .ellipsis,
+                                                              style: const TextStyle(
+                                                                fontSize: 13.0,
+                                                                fontWeight:
+                                                                    FontWeight
+                                                                        .w700,
+                                                                color: AppColors
+                                                                    .textPrimary,
+                                                              ),
+                                                            ),
+                                                            const SizedBox(
+                                                              height: 2.0,
+                                                            ),
+                                                            Text(
+                                                              isLockedOverPledge
+                                                                  ? 'Đã đủ hạn mức cho khoản vay này'
+                                                                  : '${c.typeDisplay} • Giá trị: ${_formatCurrency(c.value)} • Khả dụng: ${_formatCurrency(avail)}',
+                                                              style: TextStyle(
+                                                                fontSize: 11.0,
+                                                                color:
+                                                                    isLockedOverPledge
+                                                                    ? AppColors
+                                                                          .success
+                                                                    : AppColors
+                                                                          .textSecondary,
+                                                              ),
+                                                            ),
+                                                          ],
+                                                        ),
+                                                      ),
+                                                      if (c.hasLegalDocument)
+                                                        IconButton(
+                                                          tooltip:
+                                                              'Xem giấy tờ pháp lý',
+                                                          visualDensity:
+                                                              VisualDensity
+                                                                  .compact,
+                                                          onPressed: () =>
+                                                              _openCollateralDocument(
+                                                                c,
+                                                              ),
+                                                          icon: const Icon(
+                                                            Icons
+                                                                .visibility_outlined,
+                                                            size: 18.0,
+                                                            color: AppColors
+                                                                .primary,
+                                                          ),
+                                                        ),
+                                                    ],
+                                                  ),
+                                                ),
+                                              ),
+                                            );
+                                          }).toList(),
+                                        );
+                                        return Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            if (collaterals.length > 3)
+                                              ConstrainedBox(
+                                                constraints:
+                                                    const BoxConstraints(
+                                                      maxHeight: 240.0,
+                                                    ),
+                                                child: SingleChildScrollView(
+                                                  child: listContent,
+                                                ),
+                                              )
+                                            else
+                                              listContent,
+                                            if (fieldState.hasError)
+                                              Padding(
+                                                padding: const EdgeInsets.only(
+                                                  left: 4.0,
+                                                  top: 2.0,
+                                                ),
+                                                child: Text(
+                                                  fieldState.errorText!,
+                                                  style: const TextStyle(
+                                                    fontSize: 12.0,
+                                                    color: AppColors.error,
+                                                  ),
+                                                ),
+                                              ),
+                                          ],
+                                        );
+                                      },
                                     ),
                                     const SizedBox(height: 8.0),
-                                    SizedBox(
-                                      width: double.infinity,
-                                      child: Wrap(
-                                        alignment: WrapAlignment.spaceBetween,
-                                        crossAxisAlignment:
-                                            WrapCrossAlignment.center,
-                                        spacing: 6.0,
-                                        runSpacing: 4.0,
-                                        children: [
-                                          const Text(
-                                            'Cần thêm tài sản khác?',
-                                            style: TextStyle(
-                                              fontSize: 11.5,
-                                              color: AppColors.textSecondary,
-                                            ),
-                                          ),
-                                          TextButton.icon(
-                                            style: TextButton.styleFrom(
-                                              visualDensity:
-                                                  VisualDensity.compact,
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                    horizontal: 8.0,
-                                                  ),
-                                            ),
-                                            onPressed:
-                                                _showQuickAddCollateralSheet,
-                                            icon: const Icon(
-                                              Icons.add_circle_outline,
-                                              size: 14.0,
-                                            ),
-                                            label: const Text(
-                                              'Đăng ký tài sản mới',
+                                    if (!_hasPayments)
+                                      SizedBox(
+                                        width: double.infinity,
+                                        child: Wrap(
+                                          alignment: WrapAlignment.spaceBetween,
+                                          crossAxisAlignment:
+                                              WrapCrossAlignment.center,
+                                          spacing: 6.0,
+                                          runSpacing: 4.0,
+                                          children: [
+                                            const Text(
+                                              'Cần thêm tài sản khác?',
                                               style: TextStyle(
-                                                fontSize: 12.0,
-                                                fontWeight: FontWeight.w600,
+                                                fontSize: 11.5,
+                                                color: AppColors.textSecondary,
                                               ),
                                             ),
-                                          ),
-                                        ],
+                                            TextButton.icon(
+                                              style: TextButton.styleFrom(
+                                                visualDensity:
+                                                    VisualDensity.compact,
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                      horizontal: 8.0,
+                                                    ),
+                                              ),
+                                              onPressed:
+                                                  _showQuickAddCollateralSheet,
+                                              icon: const Icon(
+                                                Icons.add_circle_outline,
+                                                size: 14.0,
+                                              ),
+                                              label: const Text(
+                                                'Đăng ký tài sản mới',
+                                                style: TextStyle(
+                                                  fontSize: 12.0,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      )
+                                    else
+                                      const Padding(
+                                        padding: EdgeInsets.only(top: 4.0),
+                                        child: Row(
+                                          children: [
+                                            Icon(
+                                              Icons.lock_outline_rounded,
+                                              size: 14.0,
+                                              color: AppColors.textSecondary,
+                                            ),
+                                            SizedBox(width: 6.0),
+                                            Expanded(
+                                              child: Text(
+                                                'Khoản vay đã phát sinh kỳ thanh toán nên không thể thêm hoặc thay đổi tài sản thế chấp.',
+                                                style: TextStyle(
+                                                  fontSize: 11.5,
+                                                  color:
+                                                      AppColors.textSecondary,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
                                       ),
-                                    ),
                                   ],
-                                  if (_selectedExistingCollateral != null) ...[
+                                  if (_selectedCollaterals.isNotEmpty) ...[
                                     const SizedBox(height: 10.0),
                                     Container(
                                       padding: const EdgeInsets.all(12.0),
@@ -1843,209 +2136,57 @@ class _LoanFormScreenState extends State<LoanFormScreen> {
                                             mainAxisAlignment:
                                                 MainAxisAlignment.spaceBetween,
                                             children: [
-                                              Container(
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                      horizontal: 8.0,
-                                                      vertical: 3.0,
-                                                    ),
-                                                decoration: BoxDecoration(
+                                              Text(
+                                                'Đã chọn ${_selectedCollaterals.length} tài sản bảo đảm',
+                                                style: const TextStyle(
+                                                  fontSize: 12.5,
+                                                  fontWeight: FontWeight.bold,
                                                   color: AppColors.primary,
-                                                  borderRadius:
-                                                      BorderRadius.circular(
-                                                        6.0,
-                                                      ),
-                                                ),
-                                                child: Text(
-                                                  _selectedExistingCollateral!
-                                                      .typeDisplay,
-                                                  style: const TextStyle(
-                                                    fontSize: 10.5,
-                                                    fontWeight: FontWeight.bold,
-                                                    color: Colors.white,
-                                                  ),
                                                 ),
                                               ),
                                               Text(
-                                                'Định giá: ${_selectedExistingCollateral!.valuationDateFormatted}',
+                                                'Tổng: ${_formatCurrency(_currentCollateralVal)}',
                                                 style: const TextStyle(
-                                                  fontSize: 11.0,
-                                                  color:
-                                                      AppColors.textSecondary,
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                          const SizedBox(height: 8.0),
-                                          Text(
-                                            _selectedExistingCollateral!.name,
-                                            style: const TextStyle(
-                                              fontSize: 14.0,
-                                              fontWeight: FontWeight.bold,
-                                              color: AppColors.textPrimary,
-                                            ),
-                                          ),
-                                          const SizedBox(height: 4.0),
-                                          Row(
-                                            mainAxisAlignment:
-                                                MainAxisAlignment.spaceBetween,
-                                            children: [
-                                              const Text(
-                                                'Giá trị thẩm định ngân hàng:',
-                                                style: TextStyle(
-                                                  fontSize: 11.5,
-                                                  color:
-                                                      AppColors.textSecondary,
-                                                ),
-                                              ),
-                                              Text(
-                                                _formatCurrency(
-                                                  _selectedExistingCollateral!
-                                                      .value,
-                                                ),
-                                                style: const TextStyle(
-                                                  fontSize: 14.0,
+                                                  fontSize: 13.0,
                                                   fontWeight: FontWeight.w800,
                                                   color: AppColors.primary,
                                                 ),
                                               ),
                                             ],
                                           ),
-                                          const SizedBox(height: 8.0),
-                                          if (_selectedExistingCollateral!
-                                              .hasLegalDocument)
-                                            SizedBox(
-                                              width: double.infinity,
-                                              child: OutlinedButton.icon(
-                                                style: OutlinedButton.styleFrom(
-                                                  visualDensity:
-                                                      VisualDensity.compact,
-                                                  side: const BorderSide(
-                                                    color: AppColors.primary,
-                                                  ),
-                                                  shape: RoundedRectangleBorder(
-                                                    borderRadius:
-                                                        BorderRadius.circular(
-                                                          8.0,
-                                                        ),
-                                                  ),
-                                                  padding:
-                                                      const EdgeInsets.symmetric(
-                                                        vertical: 6.0,
-                                                      ),
-                                                ),
-                                                onPressed: () {
-                                                  AppDocumentViewerModal.show(
-                                                    context,
-                                                    title:
-                                                        'Hồ sơ pháp lý: ${_selectedExistingCollateral!.name}',
-                                                    fileKey:
-                                                        _selectedExistingCollateral!
-                                                            .legalDocumentUrl!,
-                                                    documentType:
-                                                        'Giấy chứng nhận tài sản bảo đảm',
-                                                    ocrDetails: {
-                                                      'asset_name':
-                                                          _selectedExistingCollateral!
-                                                              .name,
-                                                      'loai_tai_san':
-                                                          _selectedExistingCollateral!
-                                                              .typeDisplay,
-                                                      'valuation_amount':
-                                                          _selectedExistingCollateral!
-                                                              .value,
-                                                      'ngay_dinh_gia':
-                                                          _selectedExistingCollateral!
-                                                              .valuationDateFormatted,
-                                                    },
-                                                  );
-                                                },
-                                                icon: const Icon(
-                                                  Icons.visibility_outlined,
-                                                  size: 14.0,
-                                                ),
-                                                label: const Text(
-                                                  'Xem giấy tờ pháp lý tài sản',
+                                          const SizedBox(height: 4.0),
+                                          Text(
+                                            'Tổng hạn mức khả dụng: ${_formatCurrency(_totalSelectedRemainingCapacity)}',
+                                            style: const TextStyle(
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w600,
+                                              color: AppColors.textSecondary,
+                                            ),
+                                          ),
+                                          if (!_hasPayments &&
+                                              _currentPrincipal > 0) ...[
+                                            const SizedBox(height: 3.0),
+                                            Builder(
+                                              builder: (_) {
+                                                final diff =
+                                                    _totalSelectedRemainingCapacity -
+                                                    _currentPrincipal;
+                                                final isEnough = diff >= 0;
+                                                return Text(
+                                                  isEnough
+                                                      ? 'Còn dư sau khoản vay này: ${_formatCurrency(diff)}'
+                                                      : 'Còn thiếu để bảo đảm: ${_formatCurrency(-diff)}',
                                                   style: TextStyle(
                                                     fontSize: 11.5,
-                                                    fontWeight: FontWeight.w600,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: isEnough
+                                                        ? AppColors.success
+                                                        : AppColors.error,
                                                   ),
-                                                ),
-                                              ),
-                                            )
-                                          else
-                                            Container(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                    horizontal: 10.0,
-                                                    vertical: 8.0,
-                                                  ),
-                                              decoration: BoxDecoration(
-                                                color: const Color(0xFFFEF3C7),
-                                                borderRadius:
-                                                    BorderRadius.circular(8.0),
-                                                border: Border.all(
-                                                  color: const Color(
-                                                    0xFFFDE68A,
-                                                  ),
-                                                ),
-                                              ),
-                                              child: Row(
-                                                children: [
-                                                  const Icon(
-                                                    Icons.info_outline,
-                                                    size: 16.0,
-                                                    color: Color(0xFFD97706),
-                                                  ),
-                                                  const SizedBox(width: 8.0),
-                                                  const Expanded(
-                                                    child: Text(
-                                                      'Chưa có giấy tờ pháp lý số hóa',
-                                                      style: TextStyle(
-                                                        fontSize: 11.5,
-                                                        fontWeight:
-                                                            FontWeight.w600,
-                                                        color: Color(
-                                                          0xFF92400E,
-                                                        ),
-                                                      ),
-                                                    ),
-                                                  ),
-                                                  TextButton.icon(
-                                                    style: TextButton.styleFrom(
-                                                      visualDensity:
-                                                          VisualDensity.compact,
-                                                      padding:
-                                                          const EdgeInsets.symmetric(
-                                                            horizontal: 6.0,
-                                                          ),
-                                                    ),
-                                                    onPressed: () {
-                                                      Navigator.pushNamed(
-                                                        context,
-                                                        AppRouter
-                                                            .loanCollateralOcr,
-                                                      ).then((_) {
-                                                        _loanController
-                                                            .fetchCollaterals();
-                                                      });
-                                                    },
-                                                    icon: const Icon(
-                                                      Icons.upload_file,
-                                                      size: 14.0,
-                                                    ),
-                                                    label: const Text(
-                                                      'Tải lên',
-                                                      style: TextStyle(
-                                                        fontSize: 11.5,
-                                                        fontWeight:
-                                                            FontWeight.bold,
-                                                      ),
-                                                    ),
-                                                  ),
-                                                ],
-                                              ),
+                                                );
+                                              },
                                             ),
+                                          ],
                                         ],
                                       ),
                                     ),

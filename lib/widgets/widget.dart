@@ -32,7 +32,6 @@ export 'auth/password_strength_meter.dart';
 export 'auth/security_badge.dart';
 
 // Loans & Portfolio
-export 'loans/add_collateral_dialog.dart';
 export 'loans/early_payoff_modal.dart';
 export 'loans/interest_method_card.dart';
 export 'loans/loan_card.dart';

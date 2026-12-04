@@ -34,9 +34,8 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
     super.initState();
     // Đảm bảo thông tin xác thực đã được cấu hình trong controller
     final fullName = widget.fullName ?? _authController.pendingFullName;
-    final email =
-        widget.email ?? _authController.pendingEmail ?? 'dev@test.com';
-    final phone = widget.phone ?? _authController.pendingPhone ?? '0912345678';
+    final email = widget.email ?? _authController.pendingEmail ?? '';
+    final phone = widget.phone ?? _authController.pendingPhone ?? '';
     _authController.setPendingVerification(
       fullName: fullName,
       email: email,
@@ -46,14 +45,14 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
   }
 
   String _maskPhone(String? phone) {
-    if (phone == null || phone.length < 8) return '0912 *** 678';
+    if (phone == null || phone.length < 8) return 'Số điện thoại đã đăng ký';
     final start = phone.substring(0, 4);
     final end = phone.substring(phone.length - 3);
     return '$start *** $end';
   }
 
   String _maskEmail(String? email) {
-    if (email == null || !email.contains('@')) return 'ng***@gmail.com';
+    if (email == null || !email.contains('@')) return 'Email đã đăng ký';
     final parts = email.split('@');
     final name = parts[0];
     final domain = parts[1];
@@ -101,9 +100,8 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final email =
-        widget.email ?? _authController.pendingEmail ?? 'dev@test.com';
-    final phone = widget.phone ?? _authController.pendingPhone ?? '0912345678';
+    final email = widget.email ?? _authController.pendingEmail ?? '';
+    final phone = widget.phone ?? _authController.pendingPhone ?? '';
 
     return Scaffold(
       backgroundColor: AppColors.background,

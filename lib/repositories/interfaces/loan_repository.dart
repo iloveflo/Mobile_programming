@@ -29,7 +29,13 @@ abstract class LoanRepository {
   /// Lấy tất cả tài sản bảo đảm của người dùng hiện tại (hoặc theo khoản vay nếu có loanId)
   Future<List<CollateralModel>> getCollaterals({String? loanId});
 
-  /// Thêm mới tài sản bảo đảm
+  /// Gửi ảnh chứng từ tài sản sang Backend để bên thứ 3 (Gemini) thẩm định
+  Future<CollateralAppraisalResult> appraiseCollateral({
+    required String assetType,
+    required String legalDocumentUrl,
+  });
+
+  /// Thêm mới tài sản bảo đảm (bắt buộc gắn appraisal_id đã được thẩm định)
   Future<CollateralModel> addCollateral(Map<String, dynamic> collateralData);
 
   /// Xóa tài sản bảo đảm (và xóa kèm giấy tờ R2 nếu không vướng khoản vay)
@@ -38,6 +44,15 @@ abstract class LoanRepository {
   /// Quét OCR tài liệu/hợp đồng vay từ ảnh chụp
   Future<Map<String, dynamic>> scanDocumentOcr(String imagePath);
 
+  /// Gửi ảnh hợp đồng tín dụng đã tải lên R2 sang Backend (Gemini) để bóc tách & kiểm tra trùng lặp
+  Future<Map<String, dynamic>> scanContractWithAi({
+    required String contractFileKey,
+    String documentCategory = 'LOAN_CONTRACT',
+  });
+
   /// Lấy danh sách hồ sơ tài liệu lưu trữ của hợp đồng vay trên Cloudflare R2
   Future<List<LoanDocumentModel>> getLoanDocuments(String loanId);
+
+  /// Lấy tổng hợp LTV toàn danh mục từ Backend (Single Source of Truth)
+  Future<Map<String, dynamic>?> getPortfolioLtvSummary();
 }

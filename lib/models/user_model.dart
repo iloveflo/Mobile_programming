@@ -157,7 +157,6 @@ class UserModel {
     'full_name': fullName,
     'email': email,
     'phone': phone,
-    'password_hash': passwordHash,
     'avatar_url': avatarUrl,
     'monthly_income': monthlyIncome,
     'date_of_birth': dateOfBirth?.toIso8601String(),
@@ -174,6 +173,5 @@ class UserModel {
     'auto_lock_enabled': isAutoLockEnabled,
     'created_at': createdAt?.toIso8601String(),
     'updated_at': updatedAt?.toIso8601String(),
-    'token': token,
   };
 }

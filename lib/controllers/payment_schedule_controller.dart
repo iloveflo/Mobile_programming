@@ -163,6 +163,7 @@ class PaymentScheduleController extends ChangeNotifier {
     int pageSize = defaultPageSize,
     bool preserveExisting = false,
   }) async {
+    if (_isLoading && !preserveExisting) return;
     _lastUserId = userId;
     _lastLoanId = loanId ?? _selectedLoanId;
     if (!preserveExisting) {
@@ -344,6 +345,9 @@ class PaymentScheduleController extends ChangeNotifier {
         userPhone: userPhone,
       );
       _preference = updated;
+      try {
+        _notifications = await _repository.getNotifications();
+      } catch (_) {}
       _isUpdatingPreference = false;
       notifyListeners();
       return true;
@@ -472,6 +476,30 @@ class PaymentScheduleController extends ChangeNotifier {
 
   void clearSelection() {
     _selectedSchedule = null;
+    notifyListeners();
+  }
+
+  /// Đặt lại toàn bộ trạng thái khi đăng xuất
+  void clear() {
+    _schedules = [];
+    _selectedSchedule = null;
+    _preference = null;
+    _notifications = [];
+    _isLoading = false;
+    _isLoadingMore = false;
+    _isUpdatingPreference = false;
+    _isPaying = false;
+    _errorMessage = null;
+    _exceptionCode = null;
+    _filter = 'ALL';
+    _period = 'ALL';
+    _selectedLoanId = null;
+    _currentPage = 1;
+    _totalMatching = 0;
+    _hasMore = false;
+    _summary = null;
+    _lastUserId = null;
+    _lastLoanId = null;
     notifyListeners();
   }
 

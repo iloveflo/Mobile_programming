@@ -637,7 +637,9 @@ class DtiReportModal extends StatelessWidget {
                     ),
                   ] else if (dtiRatio > 50) ...[
                     Text(
-                      'Tỷ lệ DTI của bạn đang ở mức rất cao (${dtiRatio.toStringAsFixed(1)}%). Tổng nghĩa vụ trả nợ hàng tháng (${_formatCurrency(commitment)}) đã vượt qua thu nhập xác nhận (${_formatCurrency(income)}), dẫn đến thâm hụt tài chính nghiêm trọng.',
+                      dtiRatio > 100
+                          ? 'Tỷ lệ DTI của bạn đang ở mức rất cao (${dtiRatio.toStringAsFixed(1)}%). Tổng nghĩa vụ trả nợ hàng tháng (${_formatCurrency(commitment)}) đã vượt qua thu nhập xác nhận (${_formatCurrency(income)}), dẫn đến thâm hụt tài chính nghiêm trọng.'
+                          : 'Tỷ lệ DTI của bạn đang ở mức cao (${dtiRatio.toStringAsFixed(1)}%), nghĩa vụ trả nợ hàng tháng (${_formatCurrency(commitment)}) đã chiếm hơn 50% thu nhập xác nhận (${_formatCurrency(income)}). Bạn nên cơ cấu lại nợ để giảm áp lực dòng tiền.',
                       style: TextStyle(
                         fontSize: 12.0,
                         color: themeColor,

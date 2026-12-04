@@ -51,102 +51,107 @@ class _SimulationScreenState extends State<SimulationScreen> {
     );
 
     showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: AppColors.primarySoft,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: const Icon(
-                Icons.bookmark_add_outlined,
-                color: AppColors.primary,
-                size: 22,
-              ),
+          context: context,
+          builder: (ctx) => AlertDialog(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
             ),
-            const SizedBox(width: 10),
-            const Text(
-              'Lưu kịch bản tham khảo',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-            ),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Kịch bản sẽ được lưu vào danh mục tham khảo cá nhân và không ảnh hưởng đến khoản vay thực tế.',
-              style: TextStyle(
-                fontSize: 12.5,
-                color: AppColors.textSecondary,
-                height: 1.35,
-              ),
-            ),
-            const SizedBox(height: 14),
-            TextField(
-              controller: textController,
-              decoration: InputDecoration(
-                labelText: 'Tên kịch bản gợi nhớ',
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
+            title: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: AppColors.primarySoft,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(
+                    Icons.bookmark_add_outlined,
+                    color: AppColors.primary,
+                    size: 22,
+                  ),
                 ),
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
+                const SizedBox(width: 10),
+                const Text(
+                  'Lưu kịch bản tham khảo',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                ),
+              ],
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Kịch bản sẽ được lưu vào danh mục tham khảo cá nhân và không ảnh hưởng đến khoản vay thực tế.',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: AppColors.textSecondary,
+                    height: 1.35,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: textController,
+                  decoration: InputDecoration(
+                    labelText: 'Tên kịch bản gợi nhớ',
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text(
+                  'Hủy bỏ',
+                  style: TextStyle(color: AppColors.textSecondary),
                 ),
               ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text(
-              'Hủy bỏ',
-              style: TextStyle(color: AppColors.textSecondary),
-            ),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.of(ctx).pop(textController.text.trim()),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.primary,
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(8),
+              ElevatedButton(
+                onPressed: () =>
+                    Navigator.of(ctx).pop(textController.text.trim()),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.primary,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+                child: const Text('Lưu kịch bản'),
               ),
-            ),
-            child: const Text('Lưu kịch bản'),
+            ],
           ),
-        ],
-      ),
-    ).then((customName) async {
-      if (customName != null && customName.isNotEmpty && mounted) {
-        final currentUserId = sl<AuthController>().currentUser?.userId ?? 1;
-        final success = await _controller.saveCurrentSimulation(
-          customName: customName,
-          userId: currentUserId,
-        );
-        if (mounted) {
-          if (success) {
-            AppSnackBar.showSuccess(
-              context,
-              'Đã lưu kịch bản mô phỏng tham khảo thành công!',
+        )
+        .then((customName) async {
+          if (customName != null && customName.isNotEmpty && mounted) {
+            final currentUserId = sl<AuthController>().currentUser?.userId ?? 1;
+            final success = await _controller.saveCurrentSimulation(
+              customName: customName,
+              userId: currentUserId,
             );
-          } else {
-            // EX-05: Sự cố Backend / Database
-            AppSnackBar.showError(
-              context,
-              _controller.errorMessage ?? 'Sự cố lưu trữ kịch bản.',
-            );
+            if (mounted) {
+              if (success) {
+                AppSnackBar.showSuccess(
+                  context,
+                  'Đã lưu kịch bản mô phỏng tham khảo thành công!',
+                );
+              } else {
+                // EX-05: Sự cố Backend / Database
+                AppSnackBar.showError(
+                  context,
+                  _controller.errorMessage ?? 'Sự cố lưu trữ kịch bản.',
+                );
+              }
+            }
           }
-        }
-      }
-    });
+        })
+        .whenComplete(textController.dispose);
   }
 
   void _showHistoryModal() {

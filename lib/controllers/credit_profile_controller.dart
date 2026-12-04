@@ -72,6 +72,7 @@ class CreditProfileController extends ChangeNotifier {
 
   /// Tải hồ sơ sức khỏe tín dụng hiện tại từ Backend (Mục 6)
   Future<void> loadCreditProfile({int? userId}) async {
+    if (_isLoading) return;
     _isLoading = true;
     _errorMessage = null;
     _exceptionCode = null;

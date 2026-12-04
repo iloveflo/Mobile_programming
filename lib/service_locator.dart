@@ -108,6 +108,12 @@ void setupServiceLocator({bool? isMock, String? apiBaseUrl}) {
               );
               client.setAuthToken(updatedToken.accessToken);
               await sessionStorage.saveSession(token: updatedToken);
+              if (sl.isRegistered<RealtimeService>() &&
+                  sl<RealtimeService>().isConnected) {
+                sl<RealtimeService>().connect(
+                  accessToken: updatedToken.accessToken,
+                );
+              }
               return true;
             }
           }

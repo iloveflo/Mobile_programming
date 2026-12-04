@@ -9,11 +9,16 @@ import '../models/session_model.dart';
 import '../models/user_model.dart';
 import '../services/push_notification_service.dart';
 import '../services/realtime_service.dart';
+import '../services/biometric_auth_service.dart';
 import '../services/session_storage_service.dart';
 import '../repositories/interfaces/auth_repository.dart';
 import '../widgets/dev/dev_state_panel.dart';
 import 'credit_profile_controller.dart';
+import 'credit_report_controller.dart';
+import 'debt_strategy_controller.dart';
 import 'loan_controller.dart';
+import 'payment_schedule_controller.dart';
+import 'simulation_controller.dart';
 
 /// Kết quả của thao tác đăng nhập
 enum AuthResultState {
@@ -43,8 +48,6 @@ class AuthController extends ChangeNotifier {
   bool _rememberMe = true;
   bool _biometricEnabled = true;
   bool _autoLockEnabled = true;
-  String? _lastLoginIdentifier;
-  String? _lastLoginPassword;
 
   // ================= Trạng thái OTP & Khóa tài khoản =================
   int _otpCountdown = 105; // 105 giây ~ 01:45
@@ -110,21 +113,30 @@ class AuthController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> _registerBiometricForUser(UserModel user) async {
+    if (!GetIt.I.isRegistered<SessionStorageService>() ||
+        !GetIt.I.isRegistered<BiometricAuthService>()) {
+      return;
+    }
+    final sessionStorage = GetIt.I<SessionStorageService>();
+    final bioService = GetIt.I<BiometricAuthService>();
+    final deviceId = sessionStorage.getOrCreateDeviceId();
+    final publicKey = await bioService.generateBiometricPublicKey();
+    if (publicKey != null && publicKey.isNotEmpty) {
+      await _authRepository.registerBiometric(
+        deviceId: deviceId,
+        publicKey: publicKey,
+      );
+    }
+    await sessionStorage.saveBiometricBinding(
+      identifier: user.email,
+      fullName: user.fullName,
+      userId: user.userId,
+    );
+  }
+
   Future<bool> setBiometricEnabled(bool value) async {
     _biometricEnabled = value;
-    if (GetIt.I.isRegistered<SessionStorageService>()) {
-      final sessionStorage = GetIt.I<SessionStorageService>();
-      if (value) {
-        if (_lastLoginIdentifier != null && _lastLoginPassword != null) {
-          await sessionStorage.saveBiometricCredentials(
-            identifier: _lastLoginIdentifier!,
-            password: _lastLoginPassword!,
-          );
-        }
-      } else {
-        await sessionStorage.clearBiometricCredentials();
-      }
-    }
     if (_currentUser != null) {
       _currentUser = _currentUser!.copyWith(isBiometricEnabled: value);
       notifyListeners();
@@ -134,8 +146,23 @@ class AuthController extends ChangeNotifier {
         );
         if (_currentUser != null) {
           _currentUser = updated;
-          notifyListeners();
         }
+        if (value) {
+          await _registerBiometricForUser(updated);
+        } else {
+          if (GetIt.I.isRegistered<SessionStorageService>()) {
+            final sessionStorage = GetIt.I<SessionStorageService>();
+            final deviceId = sessionStorage.getOrCreateDeviceId();
+            try {
+              await _authRepository.revokeBiometric(deviceId: deviceId);
+            } catch (_) {}
+            await sessionStorage.clearBiometricBinding();
+          }
+          if (GetIt.I.isRegistered<BiometricAuthService>()) {
+            await GetIt.I<BiometricAuthService>().deleteBiometricKeyPair();
+          }
+        }
+        notifyListeners();
         return true;
       } catch (e) {
         _errorMessage = e.toString().replaceAll('Exception: ', '');
@@ -143,8 +170,85 @@ class AuthController extends ChangeNotifier {
         return false;
       }
     }
+    if (!value && GetIt.I.isRegistered<SessionStorageService>()) {
+      await GetIt.I<SessionStorageService>().clearBiometricBinding();
+    }
     notifyListeners();
     return true;
+  }
+
+  /// Đăng nhập bằng chữ ký ECDSA sinh trắc học (Challenge-Response, không lưu mật khẩu)
+  Future<AuthResultState> loginWithBiometric({bool? rememberMe}) async {
+    if (!GetIt.I.isRegistered<SessionStorageService>() ||
+        !GetIt.I.isRegistered<BiometricAuthService>()) {
+      _errorMessage = 'Dịch vụ sinh trắc học chưa sẵn sàng.';
+      notifyListeners();
+      return AuthResultState.invalid;
+    }
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    final shouldRemember = rememberMe ?? _rememberMe;
+    final sessionStorage = GetIt.I<SessionStorageService>();
+    final bioService = GetIt.I<BiometricAuthService>();
+    final deviceId = sessionStorage.getOrCreateDeviceId();
+
+    try {
+      final challenge = await _authRepository.requestBiometricChallenge(
+        deviceId: deviceId,
+      );
+      final signature = await bioService.signBiometricChallenge(challenge);
+      if (signature == null || signature.isEmpty) {
+        throw const InvalidCredentialsException(
+          'Khóa sinh trắc học trên thiết bị chưa được thiết lập. Vui lòng đăng nhập bằng mật khẩu.',
+        );
+      }
+      final user = await _authRepository.verifyBiometricLogin(
+        deviceId: deviceId,
+        challenge: challenge,
+        signature: signature,
+        rememberMe: shouldRemember,
+      );
+      _currentUser = user;
+      _biometricEnabled = user.isBiometricEnabled;
+      _autoLockEnabled = user.isAutoLockEnabled;
+      _failedOtpAttempts = 0;
+      await sessionStorage.saveBiometricBinding(
+        identifier: user.email,
+        fullName: user.fullName,
+        userId: user.userId,
+      );
+      await loadSessions();
+
+      _isLoading = false;
+      notifyListeners();
+      return AuthResultState.success;
+    } on AccountLockedException catch (e) {
+      _isLoading = false;
+      _lockUntil =
+          e.lockUntil ?? DateTime.now().add(const Duration(minutes: 15));
+      _errorMessage = e.message;
+      notifyListeners();
+      return AuthResultState.locked;
+    } on InvalidCredentialsException catch (e) {
+      _isLoading = false;
+      _errorMessage = e.message;
+      await sessionStorage.clearBiometricBinding();
+      await bioService.deleteBiometricKeyPair();
+      notifyListeners();
+      return AuthResultState.invalid;
+    } on NetworkAuthException catch (e) {
+      _isLoading = false;
+      _errorMessage = e.message;
+      notifyListeners();
+      return AuthResultState.invalid;
+    } catch (e) {
+      _isLoading = false;
+      _errorMessage = e.toString().replaceAll('Exception: ', '');
+      notifyListeners();
+      return AuthResultState.invalid;
+    }
   }
 
   Future<bool> setAutoLockEnabled(bool value) async {
@@ -377,14 +481,16 @@ class AuthController extends ChangeNotifier {
       _currentUser = user;
       _biometricEnabled = user.isBiometricEnabled;
       _autoLockEnabled = user.isAutoLockEnabled;
-      _lastLoginIdentifier = identifier.trim();
-      _lastLoginPassword = password;
       if (user.isBiometricEnabled &&
           GetIt.I.isRegistered<SessionStorageService>()) {
-        await GetIt.I<SessionStorageService>().saveBiometricCredentials(
-          identifier: identifier.trim(),
-          password: password,
-        );
+        final existing = await GetIt.I<SessionStorageService>()
+            .getBiometricBinding();
+        if (existing == null ||
+            existing.identifier.toLowerCase() == user.email.toLowerCase()) {
+          try {
+            await _registerBiometricForUser(user);
+          } catch (_) {}
+        }
       }
       _failedOtpAttempts = 0;
       await loadSessions();
@@ -414,8 +520,6 @@ class AuthController extends ChangeNotifier {
       _pendingEmail = e.email;
       _pendingPhone = e.phone;
       _pendingFlow = OtpFlow.loginDevice;
-      _lastLoginIdentifier = identifier.trim();
-      _lastLoginPassword = password;
       _failedOtpAttempts = 0;
       _startOtpTimer();
       notifyListeners();
@@ -525,13 +629,16 @@ class AuthController extends ChangeNotifier {
           _biometricEnabled = _currentUser!.isBiometricEnabled;
           _autoLockEnabled = _currentUser!.isAutoLockEnabled;
           if (_currentUser!.isBiometricEnabled &&
-              _lastLoginIdentifier != null &&
-              _lastLoginPassword != null &&
               GetIt.I.isRegistered<SessionStorageService>()) {
-            await GetIt.I<SessionStorageService>().saveBiometricCredentials(
-              identifier: _lastLoginIdentifier!,
-              password: _lastLoginPassword!,
-            );
+            final existing = await GetIt.I<SessionStorageService>()
+                .getBiometricBinding();
+            if (existing == null ||
+                existing.identifier.toLowerCase() ==
+                    _currentUser!.email.toLowerCase()) {
+              try {
+                await _registerBiometricForUser(_currentUser!);
+              } catch (_) {}
+            }
           }
         }
         await loadSessions();
@@ -708,6 +815,13 @@ class AuthController extends ChangeNotifier {
   Future<void> logout() async {
     _currentUser = null;
     _activeSessions = [];
+    _pendingFullName = null;
+    _pendingEmail = null;
+    _pendingPhone = null;
+    _pendingFlow = null;
+    _failedOtpAttempts = 0;
+    _remainingResendAttempts = 3;
+    _otpCountdown = 105;
     _cancelOtpTimer();
     _errorMessage = null;
     _lockUntil = null;
@@ -727,6 +841,18 @@ class AuthController extends ChangeNotifier {
       }
       if (GetIt.I.isRegistered<CreditProfileController>()) {
         GetIt.I<CreditProfileController>().clear();
+      }
+      if (GetIt.I.isRegistered<CreditReportController>()) {
+        GetIt.I<CreditReportController>().clear();
+      }
+      if (GetIt.I.isRegistered<DebtStrategyController>()) {
+        GetIt.I<DebtStrategyController>().clear();
+      }
+      if (GetIt.I.isRegistered<PaymentScheduleController>()) {
+        GetIt.I<PaymentScheduleController>().clear();
+      }
+      if (GetIt.I.isRegistered<SimulationController>()) {
+        GetIt.I<SimulationController>().clear();
       }
     } catch (_) {}
 

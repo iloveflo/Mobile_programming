@@ -366,7 +366,10 @@ class _EkycVerificationSheetState extends State<EkycVerificationSheet> {
                         ),
                         const SizedBox(width: 8.0),
                         Text(
-                          'CCCD số: ${_maskIdCard(user?.idCardNumber ?? "079201008888")}',
+                          (user?.idCardNumber != null &&
+                                  user!.idCardNumber!.isNotEmpty)
+                              ? 'CCCD số: ${_maskIdCard(user.idCardNumber!)}'
+                              : 'CCCD: Đã xác thực',
                           style: const TextStyle(
                             fontWeight: FontWeight.bold,
                             fontSize: 14.0,

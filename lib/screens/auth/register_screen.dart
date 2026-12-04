@@ -56,6 +56,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
       helpText: 'CHỌN NGÀY SINH THEO CCCD',
     );
 
+    if (!mounted) return;
     if (picked != null) {
       setState(() {
         _selectedDob = picked;

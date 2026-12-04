@@ -131,10 +131,19 @@ class _CreditHealthScreenState extends State<CreditHealthScreen> {
               // Lỗi tính toán hoặc sự cố hệ thống
               if (_controller.exceptionCode == 'EX-04' &&
                   _controller.creditProfile == null) {
+                final isRateLimited =
+                    _controller.errorMessage?.contains('Quá nhiều yêu cầu') ==
+                    true;
                 return _buildErrorState(
-                  icon: Icons.cloud_off_rounded,
-                  iconColor: AppColors.error,
-                  title: 'Sự cố kết nối hệ thống',
+                  icon: isRateLimited
+                      ? Icons.hourglass_top_rounded
+                      : Icons.cloud_off_rounded,
+                  iconColor: isRateLimited
+                      ? AppColors.warning
+                      : AppColors.error,
+                  title: isRateLimited
+                      ? 'Tạm giới hạn truy cập'
+                      : 'Sự cố kết nối hệ thống',
                   message:
                       _controller.errorMessage ??
                       'Hệ thống gặp sự cố khi xử lý dữ liệu hồ sơ. Vui lòng thử lại sau.',

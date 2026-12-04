@@ -38,7 +38,7 @@ class ApiAuthRepository implements AuthRepository {
         final msg = e.message.toLowerCase();
         if (msg.contains('unverified') || msg.contains('chưa kích hoạt')) {
           throw const AccountUnverifiedException(
-            'user@fincredit.vn',
+            '',
             message: 'Tài khoản chưa được kích hoạt qua OTP.',
           );
         }
@@ -77,7 +77,7 @@ class ApiAuthRepository implements AuthRepository {
         if (errorString.contains('unverified') ||
             errorString.contains('chưa kích hoạt')) {
           throw const AccountUnverifiedException(
-            'user@fincredit.vn',
+            '',
             message: 'Tài khoản chưa được kích hoạt qua OTP.',
           );
         }
@@ -579,6 +579,123 @@ class ApiAuthRepository implements AuthRepository {
     final updated = UserModel.fromJson(Map<String, dynamic>.from(data as Map));
     await sessionStorage.saveSession(user: updated);
     return updated;
+  }
+
+  @override
+  Future<void> registerBiometric({
+    required String deviceId,
+    required String publicKey,
+  }) async {
+    await _handleApiCall<dynamic>(
+      () => client.post(
+        '/api/auth/biometric/register',
+        body: {'device_id': deviceId, 'public_key': publicKey},
+      ),
+    );
+  }
+
+  @override
+  Future<String> requestBiometricChallenge({required String deviceId}) async {
+    final response = await _handleApiCall<dynamic>(
+      () => client.post(
+        '/api/auth/biometric/challenge',
+        body: {'device_id': deviceId},
+      ),
+    );
+    final raw = response is Map<String, dynamic>
+        ? response
+        : <String, dynamic>{};
+    final data = raw['data'] is Map<String, dynamic>
+        ? raw['data'] as Map<String, dynamic>
+        : raw;
+    final challenge = (data['challenge'] ?? raw['challenge'] ?? '').toString();
+    if (challenge.isEmpty) {
+      throw const InvalidCredentialsException(
+        'Không nhận được thử thách sinh trắc học từ máy chủ.',
+      );
+    }
+    return challenge;
+  }
+
+  @override
+  Future<UserModel> verifyBiometricLogin({
+    required String deviceId,
+    required String challenge,
+    required String signature,
+    bool rememberMe = true,
+  }) async {
+    _pendingRememberMe = rememberMe;
+    final response = await _handleApiCall<dynamic>(
+      () => client.post(
+        '/api/auth/biometric/verify',
+        headers: {
+          'x-device-name': _deviceName(),
+          'x-platform': 'Flutter - Android',
+        },
+        body: {
+          'device_id': deviceId,
+          'challenge': challenge,
+          'signature': signature,
+          'remember_me': rememberMe,
+        },
+      ),
+    );
+    final raw = response is Map<String, dynamic>
+        ? response
+        : <String, dynamic>{};
+    final data = raw['data'] is Map<String, dynamic>
+        ? raw['data'] as Map<String, dynamic>
+        : raw;
+
+    final token =
+        data['token'] ??
+        data['accessToken'] ??
+        data['access_token'] ??
+        raw['token'] ??
+        raw['accessToken'];
+    if (token != null && token.toString().isNotEmpty) {
+      client.setAuthToken(token.toString());
+    }
+
+    final userMap = data['user'] is Map<String, dynamic>
+        ? Map<String, dynamic>.from(data['user'] as Map)
+        : Map<String, dynamic>.from(data);
+    if (token != null && userMap['token'] == null) {
+      userMap['token'] = token.toString();
+    }
+    final user = UserModel.fromJson(userMap);
+
+    if (token != null && token.toString().isNotEmpty) {
+      final tokenModel = AuthTokenModel(
+        accessToken: token.toString(),
+        refreshToken: (data['refreshToken'] ?? data['refresh_token'] ?? '')
+            .toString(),
+        expiresAt: DateTime.now().add(Duration(days: rememberMe ? 30 : 1)),
+        accessExpiresAt: _parseExpiry(data['expires_at'] ?? raw['expires_at']),
+        userId: user.userId,
+      );
+      if (rememberMe) {
+        await sessionStorage.saveSession(
+          token: tokenModel,
+          user: user,
+          identifier: user.email,
+        );
+      } else {
+        await sessionStorage.clearSession(keepMemoryCache: true);
+      }
+    }
+    return user;
+  }
+
+  @override
+  Future<void> revokeBiometric({String? deviceId}) async {
+    await _handleApiCall<dynamic>(
+      () => client.delete(
+        deviceId != null && deviceId.trim().isNotEmpty
+            ? '/api/auth/biometric?device_id=${Uri.encodeQueryComponent(deviceId.trim())}'
+            : '/api/auth/biometric',
+      ),
+    );
   }
 
   @override

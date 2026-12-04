@@ -554,4 +554,17 @@ class SimulationController extends ChangeNotifier {
       return false;
     }
   }
+
+  /// Đặt lại toàn bộ trạng thái khi đăng xuất
+  void clear() {
+    _isLoading = false;
+    _isSaving = false;
+    _errorMessage = null;
+    _exceptionCode = null;
+    _validLoans.clear();
+    _selectedLoan = null;
+    _comparisonResult = null;
+    _savedSimulations.clear();
+    notifyListeners();
+  }
 }

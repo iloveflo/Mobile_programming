@@ -29,6 +29,11 @@ class CollateralModel {
   final double value; // Giá trị định giá
   final DateTime? valuationDate;
   final String? legalDocumentUrl;
+  final String? certificateNumber;
+  final String? appraisalProvider;
+  final String? appraisalReferenceId;
+  final String? appraisalStatus;
+  final String? appraisalSummary;
   final String? description;
   final DateTime? createdAt;
   final double? maxLtvRatio;
@@ -45,6 +50,11 @@ class CollateralModel {
     required this.value,
     this.valuationDate,
     this.legalDocumentUrl,
+    this.certificateNumber,
+    this.appraisalProvider,
+    this.appraisalReferenceId,
+    this.appraisalStatus,
+    this.appraisalSummary,
     this.description,
     this.createdAt,
     this.maxLtvRatio,
@@ -165,6 +175,17 @@ class CollateralModel {
       valuationDate: parseDate(json['valuation_date'] ?? json['valuationDate']),
       legalDocumentUrl:
           (json['legal_document_url'] ?? json['legalDocumentUrl']) as String?,
+      certificateNumber:
+          (json['certificate_number'] ?? json['certificateNumber']) as String?,
+      appraisalProvider:
+          (json['appraisal_provider'] ?? json['appraisalProvider']) as String?,
+      appraisalReferenceId:
+          (json['appraisal_reference_id'] ?? json['appraisalReferenceId'])
+              as String?,
+      appraisalStatus:
+          (json['appraisal_status'] ?? json['appraisalStatus']) as String?,
+      appraisalSummary:
+          (json['appraisal_summary'] ?? json['appraisalSummary']) as String?,
       description: json['description'] as String?,
       createdAt: parseDate(json['created_at'] ?? json['createdAt']),
       maxLtvRatio: (json['max_ltv_ratio'] as num?)?.toDouble(),
@@ -188,7 +209,79 @@ class CollateralModel {
     'asset_value': value,
     'valuation_date': valuationDate?.toIso8601String(),
     'legal_document_url': legalDocumentUrl,
+    if (certificateNumber != null) 'certificate_number': certificateNumber,
+    if (appraisalProvider != null) 'appraisal_provider': appraisalProvider,
+    if (appraisalReferenceId != null)
+      'appraisal_reference_id': appraisalReferenceId,
+    if (appraisalStatus != null) 'appraisal_status': appraisalStatus,
+    if (appraisalSummary != null) 'appraisal_summary': appraisalSummary,
     'description': description,
     'created_at': createdAt?.toIso8601String(),
   };
+}
+
+/// Kết quả thẩm định tài sản bảo đảm từ bên thứ 3 (Gemini Vision API qua Backend)
+class CollateralAppraisalResult {
+  final String appraisalId;
+  final String appraisalProvider;
+  final String appraisalStatus;
+  final String assetType;
+  final String assetName;
+  final double appraisedValue;
+  final double maxLtvRatio;
+  final String? certificateNumber;
+  final String? ownerName;
+  final String? ownerIdCard;
+  final String? issuerName;
+  final String? valuationDate;
+  final String? expiryDate;
+  final double confidenceScore;
+  final String appraisalSummary;
+  final String legalDocumentUrl;
+
+  const CollateralAppraisalResult({
+    required this.appraisalId,
+    required this.appraisalProvider,
+    required this.appraisalStatus,
+    required this.assetType,
+    required this.assetName,
+    required this.appraisedValue,
+    required this.maxLtvRatio,
+    this.certificateNumber,
+    this.ownerName,
+    this.ownerIdCard,
+    this.issuerName,
+    this.valuationDate,
+    this.expiryDate,
+    required this.confidenceScore,
+    required this.appraisalSummary,
+    required this.legalDocumentUrl,
+  });
+
+  factory CollateralAppraisalResult.fromJson(Map<String, dynamic> json) {
+    return CollateralAppraisalResult(
+      appraisalId: (json['appraisal_id'] ?? '').toString(),
+      appraisalProvider: (json['appraisal_provider'] ?? 'GEMINI_3_5_FLASH_LITE')
+          .toString(),
+      appraisalStatus: (json['appraisal_status'] ?? 'APPROVED').toString(),
+      assetType: (json['asset_type'] ?? 'OTHER').toString(),
+      assetName: (json['asset_name'] ?? 'Tài sản bảo đảm').toString(),
+      appraisedValue: (json['appraised_value'] as num?)?.toDouble() ?? 0.0,
+      maxLtvRatio:
+          (json['max_ltv_ratio'] as num?)?.toDouble() ??
+          CollateralModel.maxLtvForType(json['asset_type']?.toString()),
+      certificateNumber: json['certificate_number']?.toString(),
+      ownerName: json['owner_name']?.toString(),
+      ownerIdCard: json['owner_id_card']?.toString(),
+      issuerName: json['issuer_name']?.toString(),
+      valuationDate: json['valuation_date']?.toString(),
+      expiryDate: json['expiry_date']?.toString(),
+      confidenceScore: (json['confidence_score'] as num?)?.toDouble() ?? 0.0,
+      appraisalSummary:
+          (json['appraisal_summary'] ??
+                  'Đã thẩm định hợp lệ qua đối tác bên thứ 3.')
+              .toString(),
+      legalDocumentUrl: (json['legal_document_url'] ?? '').toString(),
+    );
+  }
 }

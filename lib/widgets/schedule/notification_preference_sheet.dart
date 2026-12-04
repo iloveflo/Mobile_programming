@@ -212,6 +212,39 @@ class _NotificationPreferenceSheetState
                 : null,
             onChanged: (val) => setState(() => _emailEnabled = val),
           ),
+          if (!_pushEnabled && !_emailEnabled) ...[
+            const SizedBox(height: 4.0),
+            Container(
+              padding: const EdgeInsets.all(10.0),
+              decoration: BoxDecoration(
+                color: AppColors.warning.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(10.0),
+                border: Border.all(
+                  color: AppColors.warning.withValues(alpha: 0.5),
+                ),
+              ),
+              child: const Row(
+                children: [
+                  Icon(
+                    Icons.notifications_off_outlined,
+                    size: 16.0,
+                    color: Color(0xFFB45309),
+                  ),
+                  SizedBox(width: 8.0),
+                  Expanded(
+                    child: Text(
+                      'Bạn sẽ không nhận được thông báo nhắc nợ tự động khi tắt cả 2 kênh.',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xFFB45309),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 20.0),
 
           // Nút lưu

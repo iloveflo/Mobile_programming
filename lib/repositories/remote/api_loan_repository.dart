@@ -32,6 +32,10 @@ class ApiLoanRepository implements LoanRepository {
       if (e.statusCode == 400 || e.statusCode == 422) {
         throw Exception(e.message);
       }
+      if ((e.statusCode == 502 || e.statusCode == 503 || e.statusCode == 504) &&
+          e.message.trim().isNotEmpty) {
+        throw Exception(e.message);
+      }
       if (e.statusCode >= 500) {
         throw Exception(
           'Máy chủ FinCredit đang bận xử lý. Vui lòng thử lại sau giây lát.',
@@ -161,18 +165,51 @@ class ApiLoanRepository implements LoanRepository {
   }
 
   @override
+  Future<CollateralAppraisalResult> appraiseCollateral({
+    required String assetType,
+    required String legalDocumentUrl,
+  }) async {
+    final response = await _handleApiCall<dynamic>(
+      () => client.post(
+        '/api/collaterals/appraise',
+        body: {'asset_type': assetType, 'legal_document_url': legalDocumentUrl},
+        timeout: const Duration(seconds: 85),
+      ),
+    );
+    final data = response is Map<String, dynamic>
+        ? (response['data'] ?? response)
+        : response;
+    return CollateralAppraisalResult.fromJson(
+      Map<String, dynamic>.from(data as Map),
+    );
+  }
+
+  @override
   Future<CollateralModel> addCollateral(
     Map<String, dynamic> collateralData,
   ) async {
-    final body = <String, dynamic>{
-      ...collateralData,
-      'asset_name':
-          collateralData['asset_name'] ?? collateralData['name'] ?? '',
-      'asset_type':
-          collateralData['asset_type'] ?? collateralData['type'] ?? 'OTHER',
-      'estimated_value':
-          collateralData['estimated_value'] ?? collateralData['value'],
-    };
+    final appraisalId = collateralData['appraisal_id']?.toString();
+    final body = (appraisalId != null && appraisalId.isNotEmpty)
+        ? <String, dynamic>{
+            'appraisal_id': appraisalId,
+            if (collateralData['loan_id'] != null)
+              'loan_id': collateralData['loan_id'],
+            if (collateralData['description'] != null)
+              'description': collateralData['description'],
+            if (collateralData['image_url'] != null)
+              'image_url': collateralData['image_url'],
+          }
+        : <String, dynamic>{
+            ...collateralData,
+            'asset_name':
+                collateralData['asset_name'] ?? collateralData['name'] ?? '',
+            'asset_type':
+                collateralData['asset_type'] ??
+                collateralData['type'] ??
+                'OTHER',
+            'estimated_value':
+                collateralData['estimated_value'] ?? collateralData['value'],
+          };
     final response = await _handleApiCall<dynamic>(
       () => client.post('/api/collaterals', body: body),
     );
@@ -190,9 +227,36 @@ class ApiLoanRepository implements LoanRepository {
   }
 
   @override
+  Future<Map<String, dynamic>> scanContractWithAi({
+    required String contractFileKey,
+    String documentCategory = 'LOAN_CONTRACT',
+  }) async {
+    final response = await _handleApiCall<dynamic>(
+      () => client.post(
+        '/api/loans/ocr-scan',
+        body: {
+          'contract_file_key': contractFileKey,
+          'document_category': documentCategory,
+        },
+        timeout: const Duration(seconds: 85),
+      ),
+    );
+    if (response is Map<String, dynamic>) {
+      final data = response['data'];
+      if (data is Map<String, dynamic>) return data;
+      return response;
+    }
+    return {};
+  }
+
+  @override
   Future<Map<String, dynamic>> scanDocumentOcr(String imagePath) async {
     final response = await _handleApiCall<dynamic>(
-      () => client.post('/api/loans/ocr-scan', body: {'image_path': imagePath}),
+      () => client.post(
+        '/api/loans/ocr-scan',
+        body: {'image_path': imagePath},
+        timeout: const Duration(seconds: 85),
+      ),
     );
     if (response is Map<String, dynamic>) {
       return response;
@@ -221,5 +285,19 @@ class ApiLoanRepository implements LoanRepository {
           ),
         )
         .toList();
+  }
+
+  @override
+  Future<Map<String, dynamic>?> getPortfolioLtvSummary() async {
+    final response = await _handleApiCall<dynamic>(
+      () => client.get('/api/loans/ltv-summary'),
+    );
+    if (response is Map<String, dynamic>) {
+      final data = response['data'];
+      if (data is Map) return Map<String, dynamic>.from(data);
+      return response;
+    }
+    if (response is Map) return Map<String, dynamic>.from(response);
+    return null;
   }
 }

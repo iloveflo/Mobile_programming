@@ -264,12 +264,18 @@ class CreditReportDetailView extends StatelessWidget {
               : 'Chưa thể tính',
           description:
               'Tỷ lệ giữa nghĩa vụ trả nợ hàng tháng so với tổng thu nhập.',
-          status: report.dtiRatio != null && report.dtiRatio! <= 0.4
-              ? 'An toàn'
-              : 'Cần lưu ý',
-          statusColor: report.dtiRatio != null && report.dtiRatio! <= 0.4
-              ? AppColors.success
-              : AppColors.warning,
+          status: report.dtiRatio == null
+              ? 'Chưa đủ dữ liệu'
+              : (report.dtiRatio! <= 0.35
+                    ? 'An toàn'
+                    : (report.dtiRatio! <= 0.50 ? 'Cần lưu ý' : 'Rủi ro cao')),
+          statusColor: report.dtiRatio == null
+              ? AppColors.textSecondary
+              : (report.dtiRatio! <= 0.35
+                    ? AppColors.success
+                    : (report.dtiRatio! <= 0.50
+                          ? AppColors.warning
+                          : AppColors.error)),
         ),
 
         // Thẻ LTV
@@ -281,8 +287,18 @@ class CreditReportDetailView extends StatelessWidget {
               : 'Không có tài sản thế chấp',
           description:
               'Tỷ lệ dư nợ trên tổng giá trị định giá tài sản bảo đảm.',
-          status: 'Hợp lệ',
-          statusColor: AppColors.success,
+          status: report.ltvRatio == null
+              ? 'Không áp dụng'
+              : (report.ltvRatio! <= 0.70
+                    ? 'An toàn'
+                    : (report.ltvRatio! <= 0.85 ? 'Cảnh báo' : 'Rủi ro cao')),
+          statusColor: report.ltvRatio == null
+              ? AppColors.textSecondary
+              : (report.ltvRatio! <= 0.70
+                    ? AppColors.success
+                    : (report.ltvRatio! <= 0.85
+                          ? AppColors.warning
+                          : AppColors.error)),
         ),
 
         // Thẻ Sử dụng hạn mức

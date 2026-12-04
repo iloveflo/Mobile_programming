@@ -31,6 +31,10 @@ class LoanModel {
   final String status; // ACTIVE, CLOSED, OVERDUE
   final DateTime? nextPaymentDate;
   final double? nextPaymentAmount;
+  final double? ltvRatio;
+  final double? sharedSecuredDebt;
+  final int sharedLoanCount;
+  final double? effectiveLtvRatio;
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
@@ -52,6 +56,10 @@ class LoanModel {
     required this.status,
     this.nextPaymentDate,
     this.nextPaymentAmount,
+    this.ltvRatio,
+    this.sharedSecuredDebt,
+    this.sharedLoanCount = 0,
+    this.effectiveLtvRatio,
     this.createdAt,
     this.updatedAt,
   });
@@ -378,6 +386,25 @@ class LoanModel {
       nextPaymentAmount:
           (json['next_payment_amount'] ?? json['nextPaymentAmount'] as num?)
               ?.toDouble(),
+      ltvRatio: (() {
+        final raw = (json['ltv_ratio'] ?? json['ltvRatio'] as num?)?.toDouble();
+        if (raw == null) return null;
+        return raw > 1.5 ? raw / 100.0 : raw;
+      })(),
+      sharedSecuredDebt:
+          (json['shared_secured_debt'] ?? json['sharedSecuredDebt'] as num?)
+              ?.toDouble(),
+      sharedLoanCount: parseInt(
+        json['shared_loan_count'] ?? json['sharedLoanCount'],
+        0,
+      ),
+      effectiveLtvRatio: (() {
+        final raw =
+            (json['effective_ltv_ratio'] ?? json['effectiveLtvRatio'] as num?)
+                ?.toDouble();
+        if (raw == null) return null;
+        return raw > 1.5 ? raw / 100.0 : raw;
+      })(),
       createdAt: parseDate(json['created_at'] ?? json['createdAt']),
       updatedAt: parseDate(json['updated_at'] ?? json['updatedAt']),
     );

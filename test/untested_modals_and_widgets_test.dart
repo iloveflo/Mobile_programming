@@ -5,6 +5,7 @@ import 'package:my_first_app/controllers/loan_controller.dart';
 import 'package:my_first_app/mock_data/user_mock_data.dart';
 import 'package:my_first_app/models/debt_strategy_model.dart';
 import 'package:my_first_app/models/loan_model.dart';
+import 'package:my_first_app/models/notification_preference_model.dart';
 import 'package:my_first_app/models/payment_schedule_model.dart';
 import 'package:my_first_app/repositories/mock/mock_auth_repository.dart';
 import 'package:my_first_app/repositories/mock/mock_loan_repository.dart';
@@ -12,12 +13,12 @@ import 'package:my_first_app/service_locator.dart';
 import 'package:my_first_app/widgets/common/app_document_viewer_modal.dart';
 import 'package:my_first_app/widgets/credit_report/generate_report_dialog.dart';
 import 'package:my_first_app/widgets/debt_strategy/debt_comparison_view.dart';
-import 'package:my_first_app/widgets/loans/add_collateral_dialog.dart';
 import 'package:my_first_app/widgets/loans/loan_repayment_schedule_sheet.dart';
 import 'package:my_first_app/widgets/loans/quick_add_collateral_sheet.dart';
 import 'package:my_first_app/widgets/profile/edit_contact_sheet.dart';
 import 'package:my_first_app/widgets/profile/edit_income_sheet.dart';
 import 'package:my_first_app/widgets/profile/ekyc_verification_sheet.dart';
+import 'package:my_first_app/widgets/schedule/notification_preference_sheet.dart';
 
 void main() {
   setUpAll(() async {
@@ -125,55 +126,30 @@ void main() {
       expect(find.textContaining('Vietcombank'), findsWidgets);
     });
 
-    testWidgets('AddCollateralDialog hiển thị form và thêm tài sản bảo đảm', (
-      tester,
-    ) async {
-      tester.view.physicalSize = const Size(800, 1600);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(() => tester.view.resetPhysicalSize());
+    testWidgets(
+      'QuickAddCollateralSheet hiển thị hướng dẫn thẩm định chứng từ',
+      (tester) async {
+        tester.view.physicalSize = const Size(800, 1800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() => tester.view.resetPhysicalSize());
 
-      final loanController = LoanController(MockLoanRepository());
-      await loanController.fetchLoans();
+        final loanController = LoanController(MockLoanRepository());
 
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: AddCollateralDialog(
-              loanController: loanController,
-              loanId: loanController.loans.first.id.toString(),
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: QuickAddCollateralSheet(
+                loanController: loanController,
+                onCollateralAdded: (_) {},
+              ),
             ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
+        );
+        await tester.pumpAndSettle();
 
-      expect(find.byType(AddCollateralDialog), findsOneWidget);
-      expect(find.byType(TextFormField), findsWidgets);
-    });
-
-    testWidgets('QuickAddCollateralSheet hiển thị hướng dẫn quét chứng từ', (
-      tester,
-    ) async {
-      tester.view.physicalSize = const Size(800, 1800);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(() => tester.view.resetPhysicalSize());
-
-      final loanController = LoanController(MockLoanRepository());
-
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: QuickAddCollateralSheet(
-              loanController: loanController,
-              onCollateralAdded: (_) {},
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.byType(QuickAddCollateralSheet), findsOneWidget);
-    });
+        expect(find.byType(QuickAddCollateralSheet), findsOneWidget);
+      },
+    );
 
     testWidgets(
       'LoanRepaymentScheduleSheet hiển thị lịch trả nợ của khoản vay',
@@ -309,6 +285,41 @@ void main() {
 
         expect(find.byType(GenerateReportDialog), findsOneWidget);
         expect(confirmedPeriod, isNull);
+      },
+    );
+
+    testWidgets(
+      'NotificationPreferenceSheet hiển thị cảnh báo khi tắt cả Push và Email',
+      (tester) async {
+        tester.view.physicalSize = const Size(800, 1600);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() => tester.view.resetPhysicalSize());
+
+        const pref = NotificationPreferenceModel(
+          id: 1,
+          userId: 1,
+          pushEnabled: false,
+          emailEnabled: false,
+          reminderDays: 3,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: NotificationPreferenceSheet(
+                currentPreference: pref,
+                userEmail: 'test@example.com',
+                onSave: (_) async => true,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.textContaining('không nhận được thông báo nhắc nợ tự động'),
+          findsOneWidget,
+        );
       },
     );
   });
