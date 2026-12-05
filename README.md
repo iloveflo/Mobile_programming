@@ -3,7 +3,7 @@
 ![Flutter](https://img.shields.io/static/v1?label=Flutter&message=Material+3&color=02569B&style=flat-square&logo=flutter&logoColor=white)
 ![Dart](https://img.shields.io/static/v1?label=Dart&message=3.12.2&color=0175C2&style=flat-square&logo=dart&logoColor=white)
 ![Version](https://img.shields.io/static/v1?label=Version&message=1.0.0&color=0D47A1&style=flat-square)
-![Tests](https://img.shields.io/static/v1?label=Tests&message=341+passed&color=16A34A&style=flat-square)
+![Tests](https://img.shields.io/static/v1?label=Tests&message=427+passed&color=16A34A&style=flat-square)
 ![Platforms](https://img.shields.io/static/v1?label=Platforms&message=Android+-+iOS+-+Web&color=64748B&style=flat-square)
 ![CI/CD](https://img.shields.io/static/v1?label=CI%2FCD&message=GitHub+Actions&color=2088FF&style=flat-square&logo=githubactions&logoColor=white)
 
@@ -44,7 +44,7 @@ The FinCredit backend API is maintained across two repositories:
 - **Multi-Identifier Login:** Authenticate via Email, Vietnamese phone number, or CIC identifier with "Remember Me" persistence (`auth_session.json`).
 - **Two-Factor OTP Verification (`OtpFlow`):** Supports 3 distinct flows (`register`, `forgotPassword`, `loginDevice` for unrecognized devices) with a 105-second countdown timer, up to 3 resends per session, and 5-attempt lockout protection.
 - **Account Lockout & Password Management:** 15-minute lockout on repeated failures (`AccountLockedException`), real-time `PasswordStrengthMeter` (4-tier evaluation), forgot-password reset flow (`ResetSuccessDialog`), and authenticated password change (revoking other sessions).
-- **Biometric & Auto-Lock:** Android fingerprint authentication (`local_auth` via `BiometricAuthService`) bound to persisted credentials (`biometric_binding.json`), plus a non-dismissible **5-minute inactivity Auto-Lock** guard in `MainShellScreen`.
+- **Biometric & Auto-Lock:** Android fingerprint authentication (`local_auth` via `BiometricAuthService`) using hardware-backed **ECDSA challenge-response** (`MainActivity.kt` Android Keystore + `/auth/biometric/register`, `/challenge`, `/verify`, `/biometric`), plus a non-dismissible **5-minute inactivity Auto-Lock** guard in `MainShellScreen`.
 - **Active Session Management:** View active device sessions (`SessionModel`) with platform/IP/location metadata and remotely revoke individual sessions.
 
 ### 2. Home Financial Cockpit (`HomeScreen`)
@@ -68,7 +68,7 @@ The FinCredit backend API is maintained across two repositories:
   - Auto-populates benchmark interest rates by bank (`LoanModel.standardBanks`) and loan category (`MORTGAGE`, `CAR`, `CONSUMER`, `CREDIT_CARD`, `OTHER`).
   - Live `MonthlyEstimateCard` comparing `REDUCING_BALANCE` vs. `FLAT` amortization.
 - **Loan Lifecycle Actions:** Record installment payments, view full repayment schedule (`LoanRepaymentScheduleSheet`), execute early payoff (`EarlyPayoffModal`), manage attached R2 contract documents (`LoanContractDocumentsSection`), or hard-delete loans with zero paid installments (`canHardDelete`).
-- **Collateral & LTV Tracking:** Attach collaterals (`REAL_ESTATE`, `VEHICLE`, `SAVINGS`, `OTHER`) with asset-type valuation bounds, shared-collateral debt capacity tracking, and portfolio/loan-level `LtvIndicatorBar`.
+- **Collateral Appraisal & Multi-Collateral LTV Tracking:** Attach collaterals (`REAL_ESTATE`, `VEHICLE`, `SAVINGS`, `OTHER`) via mandatory third-party AI appraisal (`POST /collaterals/appraise`), with pro-rata `secured_amount` allocation, `remaining_collateral_capacity` tracking, and portfolio/loan-level `LtvIndicatorBar` (`GET /loans/ltv-summary`).
 
 ### 4. On-Device AI/ML Kit OCR & eKYC Verification
 All OCR and identity verification parsing runs **100% on-device** using `google_mlkit_barcode_scanning` and `google_mlkit_text_recognition`:
@@ -154,7 +154,7 @@ In production (`ENV=prod` without a custom `BASE_URL`), `ApiClient` supports aut
 - **Automatic `Idempotency-Key`:** Every `POST`, `PUT`, `PATCH`, and `DELETE` request automatically attaches a cryptographically random `Idempotency-Key` (`fc-<timestamp>-<random>`) preserved across 401 retries.
 
 ### Local Storage & Security Controls
-- **`SessionStorageService`:** Uses synchronous file I/O under `Directory.systemTemp/fincredit_storage` (for deterministic behavior in `FakeAsync` tests) to store `auth_session.json`, `biometric_binding.json` (retained across logout for quick fingerprint re-login), and `device_id.txt`.
+- **`SessionStorageService`:** Stores `auth_session.json`, `biometric_binding.json` (retained across logout for quick fingerprint re-login), and `device_id.txt` in app-private `files/fincredit_secure` on Android (or `Directory.systemTemp/fincredit_storage` in tests), sealed with per-install keys and Android Keystore AES-GCM (`fincredit/secure_storage` `MethodChannel`).
 - **URL Prefix Normalization:** `ApiClient._buildUri` automatically strips duplicate `/api` or `/api/v1` prefixes so repositories with or without `/api` paths resolve cleanly.
 
 ---
@@ -280,7 +280,7 @@ my_first_app/
 │   ├── controllers/                        # 7 ChangeNotifier controllers
 │   ├── screens/                            # 20 screens across auth, home, loans, schedule, credit, credit_report, debt, simulation, profile, settings
 │   └── widgets/                            # 67 reusable widgets & modals + barrel export widget.dart
-└── test/                                   # 29 unit & widget test files (341 test cases)
+│   └── test/                                   # 43 unit & widget test files (427 passed test cases)
 ```
 
 ---
@@ -317,9 +317,9 @@ Defined in `pubspec.yaml`:
 ### REST API Endpoints Consumed by `Api*` Repositories
 | Domain | Endpoints |
 |---|---|
-| **Auth & Session** | `GET /api/auth/session`, `POST /api/auth/login`, `POST /api/auth/register`, `POST /api/auth/verify-otp`, `POST /api/auth/resend-otp`, `POST /api/auth/refresh-token`, `POST /api/auth/reset-password`, `POST /api/auth/change-password`, `GET /api/auth/sessions`, `DELETE /api/auth/sessions/:id`, `POST /api/auth/logout` |
+| **Auth & Session** | `GET /api/auth/session`, `POST /api/auth/login`, `POST /api/auth/register`, `POST /api/auth/verify-otp`, `POST /api/auth/resend-otp`, `POST /api/auth/refresh-token`, `POST /api/auth/reset-password`, `POST /api/auth/change-password`, `POST /api/auth/biometric/register`, `POST /api/auth/biometric/challenge`, `POST /api/auth/biometric/verify`, `DELETE /api/auth/biometric`, `GET /api/auth/sessions`, `DELETE /api/auth/sessions/:id`, `POST /api/auth/logout` |
 | **User, eKYC & Push** | `GET /api/user/profile`, `PUT /api/user/profile`, `PUT /api/user/security-settings`, `GET /api/user/financial-profile-pdf`, `POST /api/user/ekyc-verify`, `POST /api/user/fcm-token`, `DELETE /api/user/fcm-token` |
-| **Loans & Collaterals** | `GET /api/loans`, `GET /api/loans/:id`, `POST /api/loans`, `PUT /api/loans/:id`, `DELETE /api/loans/:id`, `POST /api/loans/ocr-scan`, `GET /api/loans/:id/documents`, `GET /api/collaterals`, `POST /api/collaterals`, `DELETE /api/collaterals/:id` |
+| **Loans & Collaterals** | `GET /api/loans`, `GET /api/loans/ltv-summary`, `GET /api/loans/:id`, `POST /api/loans`, `PUT /api/loans/:id`, `DELETE /api/loans/:id`, `POST /api/loans/ocr-scan`, `GET /api/loans/:id/documents`, `GET /api/collaterals`, `POST /api/collaterals/appraise`, `POST /api/collaterals`, `POST /api/collaterals/:id/link`, `DELETE /api/collaterals/:id` |
 | **Schedules & Notifications** | `GET /payment-schedules`, `GET /payment-schedules/:id`, `POST /payment-schedules/:id/pay`, `POST /payment-schedules/sync`, `GET /notifications/preference`, `PUT /notifications/preference`, `GET /notifications`, `DELETE /notifications/:id`, `DELETE /notifications` |
 | **Credit Health & Reports** | `GET /credit-profile`, `POST /credit-profile/recalculate`, `GET /credit-reports`, `GET /credit-reports/:id`, `POST /credit-reports/generate`, `DELETE /credit-reports/:id` |
 | **Debt Strategy & Simulation** | `GET /debt-strategies`, `GET /debt-strategies/active`, `POST /debt-strategies/apply`, `PATCH /debt-strategies/:id/cancel`, `GET /simulations`, `POST /simulations`, `DELETE /simulations/:id` |
@@ -388,14 +388,14 @@ flutter build apk --release --android-skip-build-dependency-validation
 
 ## Testing & Quality Assurance
 
-The project includes **29 test files** totaling **341 test cases** across unit, repository, service, controller, widget, and responsive layout suites:
+The project includes **43 test files** totaling **427 passed test cases** across unit, repository, service, controller, widget, security, and responsive layout suites:
 
-- **Networking, Storage & Resilience:** `api_client_failover_test.dart` (7), `idempotency_guard_test.dart` (2), `remote_repositories_test.dart` (12), `storage_repository_test.dart` (4), `cache_service_test.dart` (5).
-- **Auth, Security & Services:** `auth_repository_test.dart` (10), `auth_controller_test.dart` (14), `auth_ui_flow_test.dart` (4), `biometric_auth_service_test.dart` (5), `push_notification_service_test.dart` (4), `realtime_service_test.dart` (4), `app_validators_test.dart` (15).
-- **On-Device OCR & eKYC:** `cccd_scanner_test.dart` (4), `collateral_scanner_test.dart` (6), `loan_contract_scanner_test.dart` (8).
-- **Core Financial Domains:** `loan_controller_test.dart` (21), `loan_screen_test.dart` (6), `payment_schedule_test.dart` (19), `credit_profile_test.dart` (17), `credit_report_test.dart` (18), `debt_strategy_test.dart` (10), `simulation_test.dart` (15).
-- **Screens, Shell & Edge Cases:** `home_screen_test.dart` (12), `main_shell_screen_test.dart` (6), `profile_screen_test.dart` (3), `app_settings_screen_test.dart` (4), `edge_cases_test.dart` (6), `widget_test.dart` (2).
-- **Responsive Overflow Matrix:** `responsive_layout_test.dart` (98 tests verifying zero overflow across `320×568 @ 1.25x`, `390×844 @ 1.0x`, `768×1024 @ 1.15x`, `844×390 @ 1.0x`, and `568×320 @ 1.15x`).
+- **Networking, Storage & Resilience:** `api_client_failover_test.dart`, `api_client_methods_test.dart`, `idempotency_guard_test.dart`, `remote_repositories_test.dart`, `remote_repositories_full_test.dart`, `storage_repository_test.dart`, `cache_service_test.dart`.
+- **Auth, Security & Services:** `auth_repository_test.dart`, `auth_controller_test.dart`, `auth_ui_flow_test.dart`, `biometric_auth_service_test.dart`, `token_security_test.dart`, `security_and_consistency_test.dart`, `push_notification_service_test.dart`, `realtime_service_test.dart`, `app_router_and_services_test.dart`, `app_validators_test.dart`.
+- **On-Device OCR, Appraisal & eKYC:** `cccd_scanner_test.dart`, `collateral_scanner_test.dart`, `collateral_appraisal_test.dart`, `loan_contract_scanner_test.dart`, `contract_ocr_test.dart`.
+- **Core Financial Domains:** `loan_controller_test.dart`, `loan_screen_test.dart`, `multi_collateral_test.dart`, `payment_schedule_test.dart`, `credit_profile_test.dart`, `credit_report_test.dart`, `debt_strategy_test.dart`, `simulation_test.dart`.
+- **Screens, Widgets, Coverage & Edge Cases:** `home_screen_test.dart`, `main_shell_screen_test.dart`, `profile_screen_test.dart`, `app_settings_screen_test.dart`, `untested_modals_and_widgets_test.dart`, `coverage_boost_80_test.dart`, `coverage_boost_85_test.dart`, `coverage_boost_90_test.dart`, `coverage_boost_auth_and_loans_test.dart`, `coverage_boost_screens_and_locator_test.dart`, `edge_cases_test.dart`, `widget_test.dart`.
+- **Responsive Overflow Matrix:** `responsive_layout_test.dart` (verifying zero overflow across `320×568 @ 1.25x`, `390×844 @ 1.0x`, `768×1024 @ 1.15x`, `844×390 @ 1.0x`, and `568×320 @ 1.15x`).
 
 ### Running Checks Locally
 ```bash
